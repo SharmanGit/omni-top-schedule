@@ -348,6 +348,144 @@ class OmniApiClient {
         }
     }
 
+    private fun postAuthenticatedJson(
+        path: String,
+        payloadJson: String,
+        cookieStr: String,
+        idLocalHash: String
+    ): Result<String> {
+        return try {
+            val req = Request.Builder()
+                .url("$BASE_URL$path")
+                .header("Content-Type", "application/json;charset=UTF-8")
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Cookie", cookieStr)
+                .header("id-local-hash", idLocalHash)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", "$BASE_URL/")
+                .header("Origin", BASE_URL)
+                .header("X-Requested-With", "XMLHttpRequest")
+                .post(payloadJson.toRequestBody(jsonMediaType))
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string() ?: "{}"
+                checkSessionValid(resp.code, body)
+                if (!resp.isSuccessful) {
+                    return Result.failure(Exception("HTTP ${resp.code}"))
+                }
+                if (!body.trimStart().startsWith("{")) {
+                    return Result.failure(Exception("Некорректный ответ сервера (не JSON)"))
+                }
+                Result.success(body)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveLessonTheme(
+        cookieStr: String,
+        idLocalHash: String,
+        date: String,
+        lenta: String,
+        group: String,
+        theme: String,
+        spec: String,
+        source: String,
+        idBaseSpec: String,
+        publicWeekId: String,
+        schedule: String,
+        scheduleType: String,
+        teachType: Int = 0
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("date", date)
+            put("lenta", lenta)
+            put("group", group)
+            put("theme", theme)
+            put("spec", spec.ifEmpty { JSONObject.NULL })
+            put("source", source.ifEmpty { JSONObject.NULL })
+            put("id_base_spec", idBaseSpec.ifEmpty { JSONObject.NULL })
+            put("public_week_id", publicWeekId.toIntOrNull() ?: JSONObject.NULL)
+            put("issue_homework", false)
+            put("issue_labwork", false)
+            put("schedule", schedule)
+            put("scheduleType", scheduleType)
+            put("teach_type", teachType)
+            put("numberParticipants", JSONObject.NULL)
+        }.toString()
+        postAuthenticatedJson("/presents/set-theme", payload, cookieStr, idLocalHash)
+    }
+
+    suspend fun setStudentAttendance(
+        cookieStr: String,
+        idLocalHash: String,
+        was: Int,
+        idVizit: Long,
+        idStud: String,
+        idSchedule: String,
+        primaryTeach: String,
+        theme: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val uniqueKey = System.currentTimeMillis().toString()
+        val visitObj = JSONObject().apply {
+            put("was", was)
+            put("vizit", idVizit)
+            put("id_stud", idStud)
+            put("id_schedule", idSchedule)
+            put("primary_teach", primaryTeach.ifEmpty { "0" })
+            put("theme", theme)
+        }
+        val visitsMap = JSONObject().apply {
+            put(uniqueKey, visitObj)
+        }
+        val payload = JSONObject().apply {
+            put("visits", visitsMap)
+            put("schedule", idSchedule)
+        }.toString()
+        postAuthenticatedJson("/presents/set-was", payload, cookieStr, idLocalHash)
+    }
+
+    suspend fun setAllStudentsPresent(
+        cookieStr: String,
+        idLocalHash: String,
+        lenta: String,
+        group: String,
+        date: String,
+        schedule: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("lenta", lenta)
+            put("group", group)
+            put("date", date)
+            put("schedule", schedule)
+        }.toString()
+        postAuthenticatedJson("/presents/set-was-all", payload, cookieStr, idLocalHash)
+    }
+
+    suspend fun setStudentMark(
+        cookieStr: String,
+        idLocalHash: String,
+        type: Int,
+        mark: String,
+        idVizit: Long
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val uniqueKey = System.currentTimeMillis().toString()
+        val markObj = JSONObject().apply {
+            put("type", type)
+            put("mark", mark)
+            put("vizit", idVizit)
+        }
+        val marksMap = JSONObject().apply {
+            put(uniqueKey, markObj)
+        }
+        val payload = JSONObject().apply {
+            put("marks", marksMap)
+        }.toString()
+        postAuthenticatedJson("/presents/set-mark", payload, cookieStr, idLocalHash)
+    }
+
     private fun checkSessionValid(code: Int, body: String) {
         if (code in listOf(302, 401, 403)) {
             throw SessionExpiredException("HTTP $code: Сессия истекла")

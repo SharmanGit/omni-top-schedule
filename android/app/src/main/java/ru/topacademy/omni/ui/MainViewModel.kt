@@ -16,6 +16,7 @@ import ru.topacademy.omni.data.parser.OmniScheduleParser
 import ru.topacademy.omni.data.repository.OmniRepository
 import ru.topacademy.omni.domain.model.Branch
 import ru.topacademy.omni.domain.model.Lesson
+import ru.topacademy.omni.domain.model.LessonJournal
 import ru.topacademy.omni.domain.model.TaskQueue
 import ru.topacademy.omni.domain.model.TeacherProfile
 import ru.topacademy.omni.domain.model.WeekSchedule
@@ -36,6 +37,10 @@ data class MainUiState(
     val weekSchedule: WeekSchedule = OmniScheduleParser.getInitialWeekSchedule(0),
     val taskQueue: TaskQueue = TaskQueue(),
     val selectedLessonDetails: Lesson? = null,
+    val lessonJournal: LessonJournal? = null,
+    val isJournalLoading: Boolean = false,
+    val isJournalSaving: Boolean = false,
+    val journalError: String? = null,
     val isTasksSheetOpen: Boolean = false,
     val isSourcesModalOpen: Boolean = false,
     val isProfileModalOpen: Boolean = false,
@@ -253,12 +258,103 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openLessonDetails(lesson: Lesson) {
-        _uiState.update { it.copy(selectedLessonDetails = lesson) }
+        _uiState.update {
+            it.copy(
+                selectedLessonDetails = lesson,
+                lessonJournal = null,
+                isJournalLoading = true,
+                journalError = null
+            )
+        }
         viewModelScope.launch {
             val isMarked = repository.checkLessonAttendance(lesson)
+            val journalRes = repository.loadLessonJournal(lesson)
             val current = _uiState.value.selectedLessonDetails
             if (current?.id == lesson.id) {
-                _uiState.update { it.copy(selectedLessonDetails = current.copy(isAttendanceMarked = isMarked)) }
+                val journal = journalRes.getOrNull()
+                val markedNow = isMarked || (journal?.theme?.isNotBlank() == true)
+                _uiState.update {
+                    it.copy(
+                        selectedLessonDetails = current.copy(isAttendanceMarked = markedNow),
+                        lessonJournal = journal,
+                        isJournalLoading = false,
+                        journalError = journalRes.exceptionOrNull()?.localizedMessage
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveLessonTheme(theme: String) {
+        val lesson = _uiState.value.selectedLessonDetails ?: return
+        val journal = _uiState.value.lessonJournal ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isJournalSaving = true, journalError = null) }
+            val res = repository.saveLessonTheme(lesson, journal, theme)
+            if (res.isSuccess) {
+                val updated = res.getOrThrow()
+                _uiState.update {
+                    it.copy(
+                        isJournalSaving = false,
+                        lessonJournal = updated,
+                        selectedLessonDetails = it.selectedLessonDetails?.copy(isAttendanceMarked = true)
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isJournalSaving = false,
+                        journalError = res.exceptionOrNull()?.localizedMessage ?: "Не удалось сохранить тему"
+                    )
+                }
+            }
+        }
+    }
+
+    fun setStudentAttendance(idStud: String, was: Int) {
+        val lesson = _uiState.value.selectedLessonDetails ?: return
+        val journal = _uiState.value.lessonJournal ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isJournalSaving = true, journalError = null) }
+            val res = repository.setStudentAttendance(lesson, journal, idStud, was)
+            _uiState.update {
+                it.copy(
+                    isJournalSaving = false,
+                    lessonJournal = res.getOrNull() ?: it.lessonJournal,
+                    journalError = res.exceptionOrNull()?.localizedMessage
+                )
+            }
+        }
+    }
+
+    fun setAllStudentsPresent() {
+        val lesson = _uiState.value.selectedLessonDetails ?: return
+        val journal = _uiState.value.lessonJournal ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isJournalSaving = true, journalError = null) }
+            val res = repository.setAllStudentsPresent(lesson, journal)
+            _uiState.update {
+                it.copy(
+                    isJournalSaving = false,
+                    lessonJournal = res.getOrNull() ?: it.lessonJournal,
+                    journalError = res.exceptionOrNull()?.localizedMessage
+                )
+            }
+        }
+    }
+
+    fun setStudentMark(idStud: String, type: Int, mark: String) {
+        val lesson = _uiState.value.selectedLessonDetails ?: return
+        val journal = _uiState.value.lessonJournal ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isJournalSaving = true, journalError = null) }
+            val res = repository.setStudentMark(lesson, journal, idStud, type, mark)
+            _uiState.update {
+                it.copy(
+                    isJournalSaving = false,
+                    lessonJournal = res.getOrNull() ?: it.lessonJournal,
+                    journalError = res.exceptionOrNull()?.localizedMessage
+                )
             }
         }
     }
@@ -266,7 +362,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleLessonAttendance(lessonId: String, isMarked: Boolean) {
         viewModelScope.launch {
             repository.toggleAttendance(lessonId, isMarked)
-            // If the currently open sheet is this lesson, update its copy in uiState as well
             val current = _uiState.value.selectedLessonDetails
             if (current?.id == lessonId) {
                 _uiState.update { it.copy(selectedLessonDetails = current.copy(isAttendanceMarked = isMarked)) }
@@ -275,7 +370,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeLessonDetails() {
-        _uiState.update { it.copy(selectedLessonDetails = null) }
+        // Immediately wipe in-memory student journal data on close
+        _uiState.update {
+            it.copy(
+                selectedLessonDetails = null,
+                lessonJournal = null,
+                isJournalLoading = false,
+                isJournalSaving = false,
+                journalError = null
+            )
+        }
     }
 
     fun openTasksSheet() {

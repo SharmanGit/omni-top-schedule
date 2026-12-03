@@ -14,14 +14,28 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,21 +44,40 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.topacademy.omni.domain.model.Lesson
+import ru.topacademy.omni.domain.model.LessonJournal
 import ru.topacademy.omni.domain.model.LessonStatus
+import ru.topacademy.omni.domain.model.StudentJournalEntry
 import ru.topacademy.omni.ui.theme.ActiveGreen
 import ru.topacademy.omni.ui.theme.ActiveGreenBg
-import ru.topacademy.omni.ui.theme.AmberLight
 import ru.topacademy.omni.ui.theme.AmberPrimary
+import ru.topacademy.omni.ui.theme.BlueAccent
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LessonDetailSheet(
     lesson: Lesson,
     status: LessonStatus,
+    journal: LessonJournal? = null,
+    isJournalLoading: Boolean = false,
+    isJournalSaving: Boolean = false,
+    journalError: String? = null,
+    onSaveTheme: (String) -> Unit = {},
+    onSetAttendance: (String, Int) -> Unit = { _, _ -> },
+    onMarkAllPresent: () -> Unit = {},
+    onSetMark: (String, Int, String) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colorScheme = MaterialTheme.colorScheme
+
+    var themeInput by remember(lesson.id) { mutableStateOf(journal?.theme ?: "") }
+    var selectedMarkType by remember(lesson.id) { mutableIntStateOf(4) } // 4 = Работа на паре, 2 = Контрольная
+
+    LaunchedEffect(journal?.theme) {
+        if (journal != null && themeInput.isBlank() && journal.theme.isNotBlank()) {
+            themeInput = journal.theme
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -54,6 +87,7 @@ fun LessonDetailSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
@@ -70,7 +104,6 @@ fun LessonDetailSheet(
                     fontWeight = FontWeight.SemiBold
                 )
 
-                // Attendance / Status badge
                 when (status) {
                     LessonStatus.LIVE_ACTIVE -> {
                         Row(
@@ -114,9 +147,8 @@ fun LessonDetailSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Subject
             Text(
                 text = lesson.subject.ifEmpty { "Занятие" },
                 color = colorScheme.onSurface,
@@ -125,9 +157,8 @@ fun LessonDetailSheet(
                 lineHeight = 24.sp
             )
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Details rows
             DetailRow(label = "Время", value = "${lesson.startTime} – ${lesson.endTime}")
             if (lesson.group.isNotEmpty()) {
                 DetailRow(label = "Группа", value = lesson.group)
@@ -140,8 +171,273 @@ fun LessonDetailSheet(
             val attendanceColor = if (lesson.isAttendanceMarked) Color(0xFF16A34A) else Color(0xFFD97706)
             DetailRow(label = "Посещаемость", value = attendanceLabel, valueColor = attendanceColor)
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = colorScheme.outline.copy(alpha = 0.4f))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Live Journal Section (in-memory only)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Отметка пары и журнал",
+                    color = colorScheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (isJournalLoading || isJournalSaving) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                }
+            }
+
+            Text(
+                text = "Данные студентов не сохраняются на устройстве",
+                color = colorScheme.onSurfaceVariant,
+                fontSize = 11.sp
+            )
+
+            if (!journalError.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = journalError,
+                    color = colorScheme.error,
+                    fontSize = 12.sp
+                )
+            }
+
+            if (journal != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = themeInput,
+                    onValueChange = { themeInput = it },
+                    label = { Text("Тема занятия", fontSize = 12.sp) },
+                    singleLine = true,
+                    enabled = !isJournalSaving && journal.canSetTheme,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onSaveTheme(themeInput) },
+                        enabled = !isJournalSaving && themeInput.isNotBlank() && journal.canSetTheme,
+                        modifier = Modifier.weight(1f).height(40.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = BlueAccent),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Сохранить тему", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+
+                    if (journal.students.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = onMarkAllPresent,
+                            enabled = !isJournalSaving,
+                            modifier = Modifier.height(40.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Все были", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                if (journal.students.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Grade type selector: 4 (Работа на паре) / 2 (Контрольная)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Оценка:",
+                            fontSize = 12.sp,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                        FilterChipButton(
+                            text = "На паре",
+                            selected = selectedMarkType == 4,
+                            onClick = { selectedMarkType = 4 }
+                        )
+                        FilterChipButton(
+                            text = "Контрольная",
+                            selected = selectedMarkType == 2,
+                            onClick = { selectedMarkType = 2 }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        journal.students.forEach { student ->
+                            StudentJournalRow(
+                                student = student,
+                                markType = selectedMarkType,
+                                enabled = !isJournalSaving,
+                                onSetAttendance = { was -> onSetAttendance(student.idStud, was) },
+                                onSetMark = { mark -> onSetMark(student.idStud, selectedMarkType, mark) }
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Список студентов для этой пары пуст.",
+                        color = colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
         }
+    }
+}
+
+@Composable
+private fun FilterChipButton(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Text(
+        text = text,
+        fontSize = 11.5.sp,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        color = if (selected) Color.White else colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) BlueAccent else colorScheme.surfaceVariant)
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    )
+}
+
+@Composable
+private fun StudentJournalRow(
+    student: StudentJournalEntry,
+    markType: Int,
+    enabled: Boolean,
+    onSetAttendance: (Int) -> Unit,
+    onSetMark: (String) -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val currentMark = if (markType == 2) student.mark2 else student.mark4
+    val canGrade = enabled && student.idVizit > 0L && student.was != 0
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colorScheme.surfaceVariant)
+            .border(1.dp, colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .padding(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = student.fullName,
+                color = colorScheme.onSurface,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                AttendanceButton("Б", selected = student.was == 1, activeColor = Color(0xFF16A34A), enabled = enabled) {
+                    onSetAttendance(1)
+                }
+                AttendanceButton("О", selected = student.was == 2, activeColor = Color(0xFFD97706), enabled = enabled) {
+                    onSetAttendance(2)
+                }
+                AttendanceButton("Н", selected = student.was == 0, activeColor = Color(0xFFDC2626), enabled = enabled) {
+                    onSetAttendance(0)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf("1", "2", "3", "4", "5", "-").forEach { value ->
+                val isSelected = (value != "-" && currentMark == value) || (value == "-" && currentMark.isEmpty())
+                val displayText = if (value == "-") "—" else value
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(
+                            when {
+                                !canGrade -> colorScheme.surface.copy(alpha = 0.4f)
+                                isSelected && value != "-" -> BlueAccent
+                                else -> colorScheme.surface
+                            }
+                        )
+                        .border(
+                            1.dp,
+                            if (isSelected && value != "-") BlueAccent else colorScheme.outline.copy(alpha = 0.5f),
+                            RoundedCornerShape(7.dp)
+                        )
+                        .clickable(enabled = canGrade) { onSetMark(value) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = displayText,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = when {
+                            !canGrade -> colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            isSelected && value != "-" -> Color.White
+                            else -> colorScheme.onSurface
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttendanceButton(
+    label: String,
+    selected: Boolean,
+    activeColor: Color,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .size(width = 30.dp, height = 26.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (selected) activeColor else colorScheme.surface)
+            .border(1.dp, if (selected) activeColor else colorScheme.outline, RoundedCornerShape(7.dp))
+            .clickable(enabled = enabled) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (selected) Color.White else colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -155,7 +451,7 @@ private fun DetailRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 7.dp),
+            .padding(vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {

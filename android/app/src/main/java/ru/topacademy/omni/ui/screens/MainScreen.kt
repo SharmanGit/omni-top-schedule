@@ -186,6 +186,14 @@ fun MainScreen(
         LessonDetailSheet(
             lesson = lesson,
             status = status,
+            journal = uiState.lessonJournal,
+            isJournalLoading = uiState.isJournalLoading,
+            isJournalSaving = uiState.isJournalSaving,
+            journalError = uiState.journalError,
+            onSaveTheme = { theme -> viewModel.saveLessonTheme(theme) },
+            onSetAttendance = { idStud, was -> viewModel.setStudentAttendance(idStud, was) },
+            onMarkAllPresent = { viewModel.setAllStudentsPresent() },
+            onSetMark = { idStud, type, mark -> viewModel.setStudentMark(idStud, type, mark) },
             onDismiss = { viewModel.closeLessonDetails() }
         )
     }

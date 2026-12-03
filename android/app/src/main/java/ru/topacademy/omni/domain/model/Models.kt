@@ -66,3 +66,32 @@ data class WeekSchedule(
     val weekRangeLabel: String,
     val days: List<DaySchedule> = emptyList()
 )
+
+/**
+ * Ephemeral in-memory only journal models for the currently opened lesson.
+ * Never persisted to Room, SharedPreferences, or logs.
+ */
+data class StudentJournalEntry(
+    val idStud: String,
+    val idVizit: Long,
+    val fullName: String,
+    val was: Int?,       // 1 = present, 2 = late, 0 = absent, null = unmarked
+    val mark2: String,   // control work grade ("1".."5" or "")
+    val mark4: String    // classwork grade ("1".."5" or "")
+)
+
+data class LessonJournal(
+    val curLenta: String,
+    val curGroup: String,
+    val curDate: String,
+    val curSchedule: String,
+    val specId: String,
+    val specSource: String,
+    val idBaseSpec: String,
+    val publicWeekId: String,
+    val scheduleType: String,
+    val primaryTeach: String,
+    val theme: String,
+    val canSetTheme: Boolean,
+    val students: List<StudentJournalEntry>
+)

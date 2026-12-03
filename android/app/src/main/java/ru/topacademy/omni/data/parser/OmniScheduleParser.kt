@@ -4,7 +4,9 @@ import org.json.JSONObject
 import ru.topacademy.omni.domain.model.Branch
 import ru.topacademy.omni.domain.model.DaySchedule
 import ru.topacademy.omni.domain.model.Lesson
+import ru.topacademy.omni.domain.model.LessonJournal
 import ru.topacademy.omni.domain.model.ReviewStudent
+import ru.topacademy.omni.domain.model.StudentJournalEntry
 import ru.topacademy.omni.domain.model.TaskQueue
 import ru.topacademy.omni.domain.model.WeekSchedule
 import java.time.DayOfWeek
@@ -263,6 +265,74 @@ object OmniScheduleParser {
 
     fun isPresentsMarked(rawJsonStr: String): Boolean {
         return parseAttendanceStatus(rawJsonStr) ?: false
+    }
+
+    fun parseLessonJournal(rawJsonStr: String): LessonJournal? {
+        return try {
+            val root = JSONObject(rawJsonStr)
+            val studentsArr = root.optJSONArray("students") ?: return null
+
+            val curSpec = root.optJSONObject("cur_spec")
+            val recoverable = root.optJSONObject("recoverable_theme")
+
+            val students = mutableListOf<StudentJournalEntry>()
+            var lastVizitStudent: JSONObject? = null
+
+            for (i in 0 until studentsArr.length()) {
+                val s = studentsArr.optJSONObject(i) ?: continue
+                val idVizit = s.optLong("id_vizit", 0L)
+                if (idVizit > 0L) {
+                    lastVizitStudent = s
+                }
+                val idStud = cleanJsonString(s, "id_stud")
+                if (idStud.isEmpty()) continue
+                val fio = cleanJsonString(s, "fio_stud")
+                    .ifEmpty { cleanJsonString(s, "fio_student") }
+                    .ifEmpty { "Студент" }
+                val wasRaw = cleanJsonString(s, "was")
+                val was = wasRaw.toIntOrNull()
+                val mark2 = cleanJsonString(s, "mark2").let { if (it == "0" || it == "-") "" else it }
+                val mark4 = cleanJsonString(s, "mark4").let { if (it == "0" || it == "-") "" else it }
+
+                students.add(
+                    StudentJournalEntry(
+                        idStud = idStud,
+                        idVizit = idVizit,
+                        fullName = fio,
+                        was = was,
+                        mark2 = mark2,
+                        mark4 = mark4
+                    )
+                )
+            }
+
+            val refStudent = lastVizitStudent ?: studentsArr.optJSONObject(0)
+            val theme = refStudent?.let { cleanJsonString(it, "theme") }.orEmpty()
+                .ifBlank { recoverable?.let { cleanJsonString(it, "theme") }.orEmpty() }
+            val primaryTeach = refStudent?.let { cleanJsonString(it, "primary_teach") }.orEmpty()
+                .ifBlank { recoverable?.let { cleanJsonString(it, "primary_teach") }.orEmpty() }
+                .ifBlank { "0" }
+            val publicWeekId = refStudent?.let { cleanJsonString(it, "public_week_id") }.orEmpty()
+                .ifBlank { recoverable?.let { cleanJsonString(it, "public_week_id") }.orEmpty() }
+
+            LessonJournal(
+                curLenta = cleanJsonString(root, "cur_lenta"),
+                curGroup = cleanJsonString(root, "cur_group"),
+                curDate = cleanJsonString(root, "cur_date"),
+                curSchedule = cleanJsonString(root, "cur_schedule"),
+                specId = curSpec?.let { cleanJsonString(it, "id_spec") }.orEmpty(),
+                specSource = curSpec?.let { cleanJsonString(it, "source") }.orEmpty(),
+                idBaseSpec = curSpec?.let { cleanJsonString(it, "id_base_spec") }.orEmpty(),
+                publicWeekId = publicWeekId,
+                scheduleType = cleanJsonString(root, "scheduleType").ifEmpty { "planned" },
+                primaryTeach = primaryTeach,
+                theme = theme,
+                canSetTheme = root.optBoolean("can_set_theme", true),
+                students = students
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun cleanJsonString(obj: org.json.JSONObject, key: String): String {

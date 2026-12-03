@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import ru.topacademy.omni.data.parser.OmniScheduleParser
 import ru.topacademy.omni.domain.model.Branch
 import ru.topacademy.omni.domain.model.Lesson
+import ru.topacademy.omni.domain.model.LessonJournal
 import ru.topacademy.omni.domain.model.ReviewStudent
 import ru.topacademy.omni.domain.model.TaskQueue
 import ru.topacademy.omni.domain.model.TeacherProfile
@@ -523,5 +524,199 @@ class OmniRepository(private val context: Context) {
     suspend fun syncAttendanceForToday() {
         val todayDow = java.time.LocalDate.now().dayOfWeek.value
         syncAttendanceForDay(todayDow, 0)
+    }
+
+    // MARK: - Ephemeral In-Memory Lesson Journal (no student data stored on disk)
+
+    private suspend fun withCitySessionRetry(
+        branchId: String,
+        call: suspend (UserSession) -> Result<String>
+    ): Result<String> {
+        val targetCity = branchId.ifEmpty { "430" }
+        var session = ensureCityActive(targetCity).getOrElse { return Result.failure(it) }
+        var res = call(session)
+        if (res.isFailure && res.exceptionOrNull() is OmniApiClient.SessionExpiredException) {
+            val refreshed = relogin().getOrNull() ?: return res
+            session = ensureCityActive(targetCity).getOrDefault(refreshed)
+            res = call(session)
+        }
+        return res
+    }
+
+    suspend fun loadLessonJournal(lesson: Lesson): Result<LessonJournal> {
+        val res = withCitySessionRetry(lesson.branchId) { session ->
+            apiClient.fetchPresents(
+                cookieStr = session.cookieStr,
+                idLocalHash = session.idLocalHash,
+                lenta = lesson.lentaNum,
+                group = lesson.group,
+                date = lesson.date
+            )
+        }
+        if (res.isFailure) {
+            return Result.failure(res.exceptionOrNull() ?: Exception("Не удалось загрузить журнал"))
+        }
+        val journal = OmniScheduleParser.parseLessonJournal(res.getOrThrow())
+            ?: return Result.failure(Exception("Список студентов для этой пары недоступен"))
+        return Result.success(journal)
+    }
+
+    suspend fun saveLessonTheme(
+        lesson: Lesson,
+        journal: LessonJournal,
+        theme: String,
+        teachType: Int = 0
+    ): Result<LessonJournal> {
+        val trimmedTheme = theme.trim()
+        if (trimmedTheme.isEmpty()) {
+            return Result.failure(Exception("Введите тему пары"))
+        }
+        val res = withCitySessionRetry(lesson.branchId) { session ->
+            apiClient.saveLessonTheme(
+                cookieStr = session.cookieStr,
+                idLocalHash = session.idLocalHash,
+                date = journal.curDate.ifEmpty { lesson.date },
+                lenta = journal.curLenta.ifEmpty { lesson.lentaNum.toString() },
+                group = journal.curGroup,
+                theme = trimmedTheme,
+                spec = journal.specId,
+                source = journal.specSource,
+                idBaseSpec = journal.idBaseSpec,
+                publicWeekId = journal.publicWeekId,
+                schedule = journal.curSchedule,
+                scheduleType = journal.scheduleType,
+                teachType = teachType
+            )
+        }
+        if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Ошибка сохранения темы"))
+
+        val json = org.json.JSONObject(res.getOrThrow())
+        val ok = json.optBoolean("success", false) || json.optBoolean("theme_saved", false)
+        if (!ok) {
+            val msg = json.optString("message", "").ifBlank { "Не удалось сохранить тему" }
+            return Result.failure(Exception(msg))
+        }
+
+        // Update in-memory idVizit values returned by Omni TOP so grades can be set immediately
+        val visitMap = mutableMapOf<String, Long>()
+        val visitsArr = json.optJSONArray("visits_id")
+        if (visitsArr != null) {
+            for (i in 0 until visitsArr.length()) {
+                val item = visitsArr.optJSONObject(i) ?: continue
+                val idStud = item.optString("id_stud", "")
+                val idVizit = item.optLong("id_vizit", 0L)
+                if (idStud.isNotEmpty() && idVizit > 0L) {
+                    visitMap[idStud] = idVizit
+                }
+            }
+        }
+
+        db.lessonDao().updateAttendanceStatus(lesson.id, true)
+        val updatedStudents = journal.students.map { s ->
+            val newId = visitMap[s.idStud]
+            if (newId != null) s.copy(idVizit = newId) else s
+        }
+        return Result.success(journal.copy(theme = trimmedTheme, students = updatedStudents))
+    }
+
+    suspend fun setStudentAttendance(
+        lesson: Lesson,
+        journal: LessonJournal,
+        idStud: String,
+        was: Int
+    ): Result<LessonJournal> {
+        val student = journal.students.firstOrNull { it.idStud == idStud }
+            ?: return Result.failure(Exception("Студент не найден"))
+
+        val res = withCitySessionRetry(lesson.branchId) { session ->
+            apiClient.setStudentAttendance(
+                cookieStr = session.cookieStr,
+                idLocalHash = session.idLocalHash,
+                was = was,
+                idVizit = student.idVizit,
+                idStud = student.idStud,
+                idSchedule = journal.curSchedule,
+                primaryTeach = journal.primaryTeach,
+                theme = journal.theme
+            )
+        }
+        if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Ошибка сохранения посещаемости"))
+
+        val json = org.json.JSONObject(res.getOrThrow())
+        val err = json.optString("error", "").takeIf { it != "null" && it.isNotBlank() }
+        if (err != null) {
+            return Result.failure(Exception(err))
+        }
+
+        val newVizitId = json.optJSONObject("new_id_vizit")
+            ?.optJSONObject(student.idStud)
+            ?.optLong("id_vizit", 0L) ?: 0L
+
+        val updatedStudents = journal.students.map { s ->
+            if (s.idStud == idStud) {
+                s.copy(
+                    was = was,
+                    idVizit = if (newVizitId > 0L) newVizitId else s.idVizit
+                )
+            } else s
+        }
+        return Result.success(journal.copy(students = updatedStudents))
+    }
+
+    suspend fun setAllStudentsPresent(
+        lesson: Lesson,
+        journal: LessonJournal
+    ): Result<LessonJournal> {
+        val res = withCitySessionRetry(lesson.branchId) { session ->
+            apiClient.setAllStudentsPresent(
+                cookieStr = session.cookieStr,
+                idLocalHash = session.idLocalHash,
+                lenta = journal.curLenta.ifEmpty { lesson.lentaNum.toString() },
+                group = journal.curGroup,
+                date = journal.curDate.ifEmpty { lesson.date },
+                schedule = journal.curSchedule
+            )
+        }
+        if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Ошибка отметки всех"))
+        return loadLessonJournal(lesson)
+    }
+
+    suspend fun setStudentMark(
+        lesson: Lesson,
+        journal: LessonJournal,
+        idStud: String,
+        type: Int,
+        mark: String
+    ): Result<LessonJournal> {
+        val student = journal.students.firstOrNull { it.idStud == idStud }
+            ?: return Result.failure(Exception("Студент не найден"))
+        if (student.idVizit < 1L) {
+            return Result.failure(Exception("Сначала сохраните тему или отметьте посещаемость"))
+        }
+
+        val res = withCitySessionRetry(lesson.branchId) { session ->
+            apiClient.setStudentMark(
+                cookieStr = session.cookieStr,
+                idLocalHash = session.idLocalHash,
+                type = type,
+                mark = mark,
+                idVizit = student.idVizit
+            )
+        }
+        if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Ошибка выставления оценки"))
+
+        val json = org.json.JSONObject(res.getOrThrow())
+        if (!json.optBoolean("success", true)) {
+            val msg = json.optString("message", "").ifBlank { "Не удалось сохранить оценку" }
+            return Result.failure(Exception(msg))
+        }
+
+        val normalized = if (mark == "-") "" else mark
+        val updatedStudents = journal.students.map { s ->
+            if (s.idStud == idStud) {
+                if (type == 2) s.copy(mark2 = normalized) else s.copy(mark4 = normalized)
+            } else s
+        }
+        return Result.success(journal.copy(students = updatedStudents))
     }
 }
