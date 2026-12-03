@@ -80,6 +80,11 @@ data class StudentJournalEntry(
     val mark4: String    // classwork grade ("1".."5" or "")
 )
 
+data class JournalGroup(
+    val id: String,
+    val name: String
+)
+
 data class LessonJournal(
     val curLenta: String,
     val curGroup: String,
@@ -93,5 +98,6 @@ data class LessonJournal(
     val primaryTeach: String,
     val theme: String,
     val canSetTheme: Boolean,
+    val groups: List<JournalGroup> = emptyList(),
     val students: List<StudentJournalEntry>
 )

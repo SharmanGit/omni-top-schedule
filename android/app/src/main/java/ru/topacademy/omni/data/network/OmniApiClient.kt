@@ -313,12 +313,16 @@ class OmniApiClient {
         idLocalHash: String,
         lenta: Int,
         group: String,
-        date: String
+        date: String,
+        groupId: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val payload = JSONObject().apply {
                 put("lenta", lenta.toString())
                 put("date", date)
+                if (groupId.isNotBlank()) {
+                    put("group", groupId)
+                }
             }.toString()
 
             val req = Request.Builder()

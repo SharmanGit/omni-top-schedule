@@ -3,6 +3,7 @@ package ru.topacademy.omni.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +63,7 @@ fun LessonDetailSheet(
     isJournalSaving: Boolean = false,
     journalError: String? = null,
     onSaveTheme: (String) -> Unit = {},
+    onSelectGroup: (String) -> Unit = {},
     onSetAttendance: (String, Int) -> Unit = { _, _ -> },
     onMarkAllPresent: () -> Unit = {},
     onSetMark: (String, Int, String) -> Unit = { _, _, _ -> },
@@ -70,11 +72,11 @@ fun LessonDetailSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colorScheme = MaterialTheme.colorScheme
 
-    var themeInput by remember(lesson.id) { mutableStateOf(journal?.theme ?: "") }
+    var themeInput by remember(lesson.id, journal?.curGroup) { mutableStateOf(journal?.theme ?: "") }
     var selectedMarkType by remember(lesson.id) { mutableIntStateOf(4) } // 4 = Работа на паре, 2 = Контрольная
 
-    LaunchedEffect(journal?.theme) {
-        if (journal != null && themeInput.isBlank() && journal.theme.isNotBlank()) {
+    LaunchedEffect(journal?.curGroup, journal?.theme) {
+        if (journal != null) {
             themeInput = journal.theme
         }
     }
@@ -208,6 +210,28 @@ fun LessonDetailSheet(
             }
 
             if (journal != null) {
+                if (journal.groups.size > 1) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        journal.groups.forEach { grp ->
+                            FilterChipButton(
+                                text = grp.name,
+                                selected = grp.id == journal.curGroup,
+                                onClick = {
+                                    if (!isJournalLoading && !isJournalSaving && grp.id != journal.curGroup) {
+                                        onSelectGroup(grp.id)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(12.dp))
 
                 OutlinedTextField(

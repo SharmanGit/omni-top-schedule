@@ -3,6 +3,7 @@ package ru.topacademy.omni.data.parser
 import org.json.JSONObject
 import ru.topacademy.omni.domain.model.Branch
 import ru.topacademy.omni.domain.model.DaySchedule
+import ru.topacademy.omni.domain.model.JournalGroup
 import ru.topacademy.omni.domain.model.Lesson
 import ru.topacademy.omni.domain.model.LessonJournal
 import ru.topacademy.omni.domain.model.ReviewStudent
@@ -275,6 +276,19 @@ object OmniScheduleParser {
             val curSpec = root.optJSONObject("cur_spec")
             val recoverable = root.optJSONObject("recoverable_theme")
 
+            val groupsList = mutableListOf<JournalGroup>()
+            val groupsObj = root.optJSONObject("groups")
+            if (groupsObj != null) {
+                val keys = groupsObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val gObj = groupsObj.optJSONObject(key)
+                    val gId = gObj?.let { cleanJsonString(it, "id_tgroups") }?.ifEmpty { key } ?: key
+                    val gName = gObj?.let { cleanJsonString(it, "name_tgroups") }?.ifEmpty { gId } ?: gId
+                    groupsList.add(JournalGroup(id = gId, name = gName))
+                }
+            }
+
             val students = mutableListOf<StudentJournalEntry>()
             var lastVizitStudent: JSONObject? = null
 
@@ -328,6 +342,7 @@ object OmniScheduleParser {
                 primaryTeach = primaryTeach,
                 theme = theme,
                 canSetTheme = root.optBoolean("can_set_theme", true),
+                groups = groupsList,
                 students = students
             )
         } catch (_: Exception) {

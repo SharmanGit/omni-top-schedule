@@ -543,14 +543,15 @@ class OmniRepository(private val context: Context) {
         return res
     }
 
-    suspend fun loadLessonJournal(lesson: Lesson): Result<LessonJournal> {
+    suspend fun loadLessonJournal(lesson: Lesson, groupId: String = ""): Result<LessonJournal> {
         val res = withCitySessionRetry(lesson.branchId) { session ->
             apiClient.fetchPresents(
                 cookieStr = session.cookieStr,
                 idLocalHash = session.idLocalHash,
                 lenta = lesson.lentaNum,
                 group = lesson.group,
-                date = lesson.date
+                date = lesson.date,
+                groupId = groupId
             )
         }
         if (res.isFailure) {
@@ -678,7 +679,7 @@ class OmniRepository(private val context: Context) {
             )
         }
         if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Ошибка отметки всех"))
-        return loadLessonJournal(lesson)
+        return loadLessonJournal(lesson, groupId = journal.curGroup)
     }
 
     suspend fun setStudentMark(

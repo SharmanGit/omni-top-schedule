@@ -285,6 +285,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectJournalGroup(groupId: String) {
+        val lesson = _uiState.value.selectedLessonDetails ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isJournalLoading = true, journalError = null) }
+            val journalRes = repository.loadLessonJournal(lesson, groupId = groupId)
+            _uiState.update {
+                it.copy(
+                    lessonJournal = journalRes.getOrNull() ?: it.lessonJournal,
+                    isJournalLoading = false,
+                    journalError = journalRes.exceptionOrNull()?.localizedMessage
+                )
+            }
+        }
+    }
+
     fun saveLessonTheme(theme: String) {
         val lesson = _uiState.value.selectedLessonDetails ?: return
         val journal = _uiState.value.lessonJournal ?: return

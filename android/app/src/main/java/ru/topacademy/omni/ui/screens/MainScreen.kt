@@ -191,6 +191,7 @@ fun MainScreen(
             isJournalSaving = uiState.isJournalSaving,
             journalError = uiState.journalError,
             onSaveTheme = { theme -> viewModel.saveLessonTheme(theme) },
+            onSelectGroup = { groupId -> viewModel.selectJournalGroup(groupId) },
             onSetAttendance = { idStud, was -> viewModel.setStudentAttendance(idStud, was) },
             onMarkAllPresent = { viewModel.setAllStudentsPresent() },
             onSetMark = { idStud, type, mark -> viewModel.setStudentMark(idStud, type, mark) },
