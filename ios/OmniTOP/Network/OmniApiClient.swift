@@ -29,23 +29,30 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
 
 final class OmniApiClient {
     static let baseURL = "https://omni.top-academy.ru"
-    private static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    private static let baseURLObj = URL(string: baseURL)!
+    // Match Android Desktop Chrome UA so Omni TOP serves identical DOM & API responses
+    private static let userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
+    private let cookieStorage: HTTPCookieStorage
     private let session: URLSession
     private let noRedirectSession: URLSession
     private let noRedirectDelegate = NoRedirectDelegate()
 
     init() {
         let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = true
+        config.httpCookieAcceptPolicy = .always
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 45
+        let sharedStorage = config.httpCookieStorage ?? HTTPCookieStorage.shared
+        config.httpCookieStorage = sharedStorage
+        self.cookieStorage = sharedStorage
         self.session = URLSession(configuration: config)
 
         let noRedirectConfig = URLSessionConfiguration.ephemeral
-        noRedirectConfig.httpShouldSetCookies = false
-        noRedirectConfig.httpCookieAcceptPolicy = .never
+        noRedirectConfig.httpShouldSetCookies = true
+        noRedirectConfig.httpCookieAcceptPolicy = .always
+        noRedirectConfig.httpCookieStorage = sharedStorage
         noRedirectConfig.timeoutIntervalForRequest = 30
         self.noRedirectSession = URLSession(configuration: noRedirectConfig, delegate: noRedirectDelegate, delegateQueue: nil)
     }
@@ -53,6 +60,8 @@ final class OmniApiClient {
     // MARK: - Login & Discovery
 
     func login(username: String, password: String) async throws -> UserSession {
+        clearCookies()
+
         // 1. Fetch CSRF token and initial cookies
         var initReq = URLRequest(url: URL(string: "\(Self.baseURL)/login/index")!)
         initReq.httpMethod = "GET"
@@ -63,9 +72,9 @@ final class OmniApiClient {
             throw OmniApiError.invalidResponse("Некорректный ответ сервера")
         }
         let initHtml = String(data: initData, encoding: .utf8) ?? ""
-        let initCookies = extractSetCookieStrings(from: initHttp)
+        storeCookies(from: initHttp)
         let csrfToken = extractCsrfToken(from: initHtml)
-        let initCookieHeader = mergeCookieStrings(existing: "", setCookies: initCookies)
+        let initCookieHeader = currentCookieString()
 
         // 2. POST /auth/login
         let loginPayload: [String: Any] = [
@@ -81,8 +90,11 @@ final class OmniApiClient {
         loginReq.httpMethod = "POST"
         loginReq.httpBody = payloadData
         loginReq.setValue("application/json;charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        loginReq.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         loginReq.setValue(csrfToken, forHTTPHeaderField: "X-CSRF-Token")
-        loginReq.setValue(initCookieHeader, forHTTPHeaderField: "Cookie")
+        if !initCookieHeader.isEmpty {
+            loginReq.setValue(initCookieHeader, forHTTPHeaderField: "Cookie")
+        }
         loginReq.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         loginReq.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
 
@@ -90,8 +102,8 @@ final class OmniApiClient {
         guard let loginHttp = loginResp as? HTTPURLResponse else {
             throw OmniApiError.invalidResponse("Некорректный ответ при входе")
         }
-        let loginCookies = extractSetCookieStrings(from: loginHttp)
-        let baseCookieStr = mergeCookieStrings(existing: initCookieHeader, setCookies: loginCookies)
+        storeCookies(from: loginHttp)
+        var baseCookieStr = mergeCookieStrings(existing: initCookieHeader, setCookies: [currentCookieString()])
 
         let loginJson = (try? JSONSerialization.jsonObject(with: loginData) as? [String: Any]) ?? [:]
         let isSuccess = (loginJson["success"] as? Bool) ?? false
@@ -112,7 +124,11 @@ final class OmniApiClient {
         let idLocalHash = (loginJson["IdLocalHash"] as? String) ?? ""
 
         // 3. Discover branches and teacher profile
-        let (parsedName, branches) = await discoverBranchesAndProfile(cookieStr: baseCookieStr, idLocalHash: idLocalHash)
+        let (parsedName, branches, updatedCookie) = await discoverBranchesAndProfile(cookieStr: baseCookieStr, idLocalHash: idLocalHash)
+        if !updatedCookie.isEmpty {
+            baseCookieStr = updatedCookie
+        }
+
         let teacherName: String
         if !parsedName.isEmpty {
             teacherName = parsedName
@@ -139,15 +155,20 @@ final class OmniApiClient {
         )
     }
 
-    private func discoverBranchesAndProfile(cookieStr: String, idLocalHash: String) async -> (String, [(String, String)]) {
+    private func discoverBranchesAndProfile(cookieStr: String, idLocalHash: String) async -> (String, [(String, String)], String) {
         do {
+            restoreCookiesIfNeeded(from: cookieStr)
             var req = URLRequest(url: URL(string: "\(Self.baseURL)/")!)
             req.httpMethod = "GET"
             req.setValue(cookieStr, forHTTPHeaderField: "Cookie")
             req.setValue(idLocalHash, forHTTPHeaderField: "id-local-hash")
             req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
-            let (data, _) = try await session.data(for: req)
+            let (data, resp) = try await session.data(for: req)
+            if let http = resp as? HTTPURLResponse {
+                storeCookies(from: http)
+            }
+            let mergedCookie = mergeCookieStrings(existing: cookieStr, setCookies: [currentCookieString()])
             let html = String(data: data, encoding: .utf8) ?? ""
             let doc = try SwiftSoup.parse(html)
 
@@ -182,20 +203,38 @@ final class OmniApiClient {
                 for m in matches where m.numberOfRanges >= 3 {
                     let cityId = nsHtml.substring(with: m.range(at: 1))
                     let cityName = nsHtml.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if seen.insert(cityId).inserted {
+                    if !cityName.isEmpty && seen.insert(cityId).inserted {
                         branches.append((cityId, cityName))
                     }
                 }
             }
-            return (name, branches)
+
+            // Fallback: check DOM elements with ng-click / onclick containing changeCity(id)
+            if branches.isEmpty {
+                let clickable = try doc.select("[ng-click*=changeCity], [onclick*=changeCity]")
+                for el in clickable {
+                    let attr = (try? el.attr("ng-click")) ?? ""
+                    let onclickAttr = (try? el.attr("onclick")) ?? ""
+                    let combined = attr.isEmpty ? onclickAttr : attr
+                    if let cityId = firstRegexMatch(in: combined, pattern: #"changeCity\((\d+)\)"#) {
+                        let cityName = (try? el.text().trimmingCharacters(in: .whitespacesAndNewlines)) ?? ""
+                        if !cityName.isEmpty && seen.insert(cityId).inserted {
+                            branches.append((cityId, cityName))
+                        }
+                    }
+                }
+            }
+
+            return (name, branches, mergedCookie)
         } catch {
-            return ("", [])
+            return ("", [], cookieStr)
         }
     }
 
     // MARK: - City Switch & API Calls
 
     func switchCity(baseCookieStr: String, idLocalHash: String, cityId: String) async throws -> String {
+        restoreCookiesIfNeeded(from: baseCookieStr)
         var req = URLRequest(url: URL(string: "\(Self.baseURL)/auth/change-city?city=\(cityId)")!)
         req.httpMethod = "GET"
         req.setValue(baseCookieStr, forHTTPHeaderField: "Cookie")
@@ -216,8 +255,8 @@ final class OmniApiClient {
             throw OmniApiError.sessionExpired("HTTP \(http.statusCode): Перенаправление на страницу входа")
         }
 
-        let setCookies = extractSetCookieStrings(from: http)
-        return mergeCookieStrings(existing: baseCookieStr, setCookies: setCookies)
+        storeCookies(from: http)
+        return mergeCookieStrings(existing: baseCookieStr, setCookies: [currentCookieString()])
     }
 
     func fetchSchedule(cookieStr: String, idLocalHash: String, weekOffset: Int) async throws -> Data {
@@ -254,10 +293,12 @@ final class OmniApiClient {
     }
 
     private func postJSON(path: String, payload: Data, cookieStr: String, idLocalHash: String) async throws -> Data {
+        restoreCookiesIfNeeded(from: cookieStr)
         var req = URLRequest(url: URL(string: "\(Self.baseURL)\(path)")!)
         req.httpMethod = "POST"
         req.httpBody = payload
         req.setValue("application/json;charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         req.setValue(cookieStr, forHTTPHeaderField: "Cookie")
         req.setValue(idLocalHash, forHTTPHeaderField: "id-local-hash")
         req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
@@ -276,6 +317,9 @@ final class OmniApiClient {
         guard (200...299).contains(http.statusCode) else {
             throw OmniApiError.invalidResponse("HTTP \(http.statusCode)")
         }
+        guard bodyStr.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") else {
+            throw OmniApiError.invalidResponse("Некорректный ответ сервера (не JSON)")
+        }
         return data
     }
 
@@ -289,19 +333,14 @@ final class OmniApiClient {
         }
     }
 
-    // MARK: - Helpers
+    // MARK: - Cookie Helpers
 
-    private func extractCsrfToken(from html: String) -> String {
-        if let doc = try? SwiftSoup.parse(html),
-           let token = try? doc.select("meta[name=csrf-token]").attr("content"),
-           !token.isEmpty {
-            return token
-        }
-        return firstRegexMatch(in: html, pattern: #"name="csrf-token"\s+content="([^"]+)""#) ?? ""
+    private func clearCookies() {
+        cookieStorage.cookies(for: Self.baseURLObj)?.forEach { cookieStorage.deleteCookie($0) }
     }
 
-    private func extractSetCookieStrings(from response: HTTPURLResponse) -> [String] {
-        guard let url = response.url else { return [] }
+    private func storeCookies(from response: HTTPURLResponse) {
+        guard let url = response.url else { return }
         var stringHeaders: [String: String] = [:]
         for (k, v) in response.allHeaderFields {
             if let ks = k as? String, let vs = v as? String {
@@ -309,13 +348,33 @@ final class OmniApiClient {
             }
         }
         let parsed = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
-        if !parsed.isEmpty {
-            return parsed.map { "\($0.name)=\($0.value)" }
+        for cookie in parsed {
+            cookieStorage.setCookie(cookie)
         }
-        if let raw = stringHeaders.first(where: { $0.key.caseInsensitiveCompare("Set-Cookie") == .orderedSame })?.value {
-            return [String(raw.split(separator: ";").first ?? "")]
+    }
+
+    private func restoreCookiesIfNeeded(from cookieStr: String) {
+        for pair in cookieStr.split(separator: ";") {
+            let parts = pair.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let name = parts[0].trimmingCharacters(in: .whitespaces)
+            let value = parts[1].trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { continue }
+            if let cookie = HTTPCookie(properties: [
+                .domain: "omni.top-academy.ru",
+                .path: "/",
+                .name: name,
+                .value: value,
+                .secure: "TRUE"
+            ]) {
+                cookieStorage.setCookie(cookie)
+            }
         }
-        return []
+    }
+
+    private func currentCookieString() -> String {
+        let cookies = cookieStorage.cookies(for: Self.baseURLObj) ?? []
+        return cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
     private func mergeCookieStrings(existing: String, setCookies: [String]) -> String {
@@ -326,14 +385,28 @@ final class OmniApiClient {
                 map[parts[0].trimmingCharacters(in: .whitespaces)] = parts[1].trimmingCharacters(in: .whitespaces)
             }
         }
-        for pair in setCookies {
-            let firstPart = pair.split(separator: ";", maxSplits: 1).first ?? ""
-            let parts = firstPart.split(separator: "=", maxSplits: 1)
-            if parts.count == 2 {
-                map[parts[0].trimmingCharacters(in: .whitespaces)] = parts[1].trimmingCharacters(in: .whitespaces)
+        for cookieStr in setCookies {
+            for pair in cookieStr.split(separator: ";") {
+                let parts = pair.split(separator: "=", maxSplits: 1)
+                if parts.count == 2 {
+                    let key = parts[0].trimmingCharacters(in: .whitespaces)
+                    let val = parts[1].trimmingCharacters(in: .whitespaces)
+                    if !key.isEmpty && !["path", "domain", "expires", "max-age", "samesite"].contains(key.lowercased()) {
+                        map[key] = val
+                    }
+                }
             }
         }
         return map.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+    }
+
+    private func extractCsrfToken(from html: String) -> String {
+        if let doc = try? SwiftSoup.parse(html),
+           let token = try? doc.select("meta[name=csrf-token]").attr("content"),
+           !token.isEmpty {
+            return token
+        }
+        return firstRegexMatch(in: html, pattern: #"name="csrf-token"\s+content="([^"]+)""#) ?? ""
     }
 
     private func firstRegexMatch(in text: String, pattern: String) -> String? {

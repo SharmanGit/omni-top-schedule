@@ -160,19 +160,15 @@ final class MainViewModel: ObservableObject {
 
         do {
             session = try await ensureValidSession(session)
-            // Fetch current week and next week when weekOffset == 0 so widget & calendar sync stay fresh
-            let weeksToFetch = weekOffset == 0 ? [0, 1] : [weekOffset, 0, 1]
-            let uniqueWeeks = Array(Set(weeksToFetch))
+            try await fetchAndSaveWeek(session: &session, weekOffset: weekOffset)
 
-            for w in uniqueWeeks {
-                try await fetchAndSaveWeek(session: &session, weekOffset: w)
+            // Pre-fetch next week silently if we're on current week (or vice versa) without failing the whole refresh
+            if weekOffset != 0 {
+                try? await fetchAndSaveWeek(session: &session, weekOffset: 0)
             }
+            try? await fetchAndSaveWeek(session: &session, weekOffset: 1)
 
-            if let tasksData = try? await apiClient.fetchTasks(cookieStr: session.cookieStr, idLocalHash: session.idLocalHash) {
-                let parsedTasks = OmniScheduleParser.parseTasks(rawData: tasksData)
-                store.saveTaskQueue(parsedTasks)
-                taskQueue = parsedTasks
-            }
+            await syncTasksAcrossBranches(session: session)
 
             KeychainHelper.saveSession(session)
             store.lastSyncDate = Date()
@@ -241,9 +237,16 @@ final class MainViewModel: ObservableObject {
             let rawData = try await apiClient.fetchSchedule(cookieStr: session.cookieStr, idLocalHash: session.idLocalHash, weekOffset: weekOffset)
             let fallbackBranch = Branch(cityId: "0", cityName: "Основной филиал", category: "ACADEMY", colorHex: "#f59e0b")
             allLessons.append(contentsOf: OmniScheduleParser.parseSchedule(rawData: rawData, branch: fallbackBranch, weekOffset: weekOffset))
-        } else {
-            for index in session.branches.indices {
-                let branchSession = session.branches[index]
+            store.saveWeekLessons(allLessons, weekDatesISO: weekDatesISO)
+            return
+        }
+
+        var succeededCount = 0
+        var lastError: Error?
+
+        for index in session.branches.indices {
+            let branchSession = session.branches[index]
+            do {
                 let switchedCookie = try await apiClient.switchCity(
                     baseCookieStr: session.cookieStr,
                     idLocalHash: session.idLocalHash,
@@ -283,10 +286,76 @@ final class MainViewModel: ObservableObject {
                 }
 
                 allLessons.append(contentsOf: parsed)
+                succeededCount += 1
+            } catch let err as OmniApiError {
+                if case .sessionExpired = err {
+                    throw err
+                }
+                lastError = err
+            } catch {
+                lastError = error
             }
         }
 
+        if succeededCount == 0, let lastError = lastError {
+            throw lastError
+        }
+
         store.saveWeekLessons(allLessons, weekDatesISO: weekDatesISO)
+    }
+
+    private func syncTasksAcrossBranches(session: UserSession) async {
+        var totalHw = 0
+        var totalReviews = 0
+        var maxHwDays = 0
+        var maxHwHours = 0
+        var maxReviewDays = 0
+        var allStudents: [ReviewStudent] = []
+        var seenIds = Set<String>()
+        var anySucceeded = false
+
+        if session.branches.isEmpty {
+            if let data = try? await apiClient.fetchTasks(cookieStr: session.cookieStr, idLocalHash: session.idLocalHash) {
+                let parsed = OmniScheduleParser.parseTasks(rawData: data)
+                store.saveTaskQueue(parsed)
+                taskQueue = parsed
+            }
+            return
+        }
+
+        for branchSession in session.branches {
+            guard let switchedCookie = try? await apiClient.switchCity(
+                baseCookieStr: session.cookieStr,
+                idLocalHash: session.idLocalHash,
+                cityId: branchSession.cityId
+            ),
+            let tasksData = try? await apiClient.fetchTasks(cookieStr: switchedCookie, idLocalHash: session.idLocalHash) else {
+                continue
+            }
+            anySucceeded = true
+            let parsed = OmniScheduleParser.parseTasks(rawData: tasksData)
+            totalHw += parsed.newHomeworkCount
+            totalReviews += parsed.pendingReviewsCount
+            maxHwDays = max(maxHwDays, parsed.oldestHwWaitDays)
+            maxHwHours = max(maxHwHours, parsed.oldestHwWaitHours)
+            maxReviewDays = max(maxReviewDays, parsed.oldestReviewWaitDays)
+            for student in parsed.reviewStudents where seenIds.insert(student.id).inserted {
+                allStudents.append(student)
+            }
+        }
+
+        if anySucceeded {
+            let queue = TaskQueue(
+                newHomeworkCount: totalHw,
+                pendingReviewsCount: totalReviews,
+                oldestHwWaitDays: maxHwDays,
+                oldestReviewWaitDays: maxReviewDays,
+                oldestHwWaitHours: maxHwHours,
+                reviewStudents: allStudents
+            )
+            store.saveTaskQueue(queue)
+            taskQueue = queue
+        }
     }
 
     private func loadWeekFromStore() {
