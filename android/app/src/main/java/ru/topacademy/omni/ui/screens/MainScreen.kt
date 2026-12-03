@@ -22,7 +22,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,8 +32,6 @@ import androidx.compose.ui.unit.sp
 import ru.topacademy.omni.data.parser.OmniScheduleParser
 import ru.topacademy.omni.domain.model.LessonStatus
 import ru.topacademy.omni.domain.util.LessonStateCalculator
-import ru.topacademy.omni.domain.util.ReviewReminderHelper
-import ru.topacademy.omni.ui.theme.AmberPrimary
 import ru.topacademy.omni.ui.theme.BlueAccent
 import ru.topacademy.omni.ui.MainUiState
 import ru.topacademy.omni.ui.MainViewModel
@@ -165,37 +162,6 @@ fun MainScreen(
                         modifier = Modifier
                             .clickable { viewModel.dismissUpdateBanner() }
                             .padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            // Urgent Review Reminder Banner (<= 3 days left)
-            val urgentReviewsCount = remember(uiState.taskQueue.reviewStudents) {
-                ReviewReminderHelper.countUrgentReviews(uiState.taskQueue.reviewStudents)
-            }
-            if (uiState.reviewReminderEnabled && urgentReviewsCount > 0) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(AmberPrimary.copy(alpha = 0.16f))
-                        .clickable { viewModel.openTasksSheet() }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "⏰ Написать отзывы (≤ 3 дн.): $urgentReviewsCount",
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Открыть",
-                        color = AmberPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
                     )
                 }
             }
