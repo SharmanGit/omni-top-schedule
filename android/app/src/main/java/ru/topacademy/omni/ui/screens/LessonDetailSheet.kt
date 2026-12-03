@@ -276,11 +276,19 @@ fun LessonDetailSheet(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    val isFivePointScale = lesson.branchCategory == "COLLEGE" || lesson.branchCategory == "SCHOOL"
+                    val gradeOptions = if (isFivePointScale) {
+                        listOf("1", "2", "3", "4", "5", "-")
+                    } else {
+                        listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "-")
+                    }
+
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         journal.students.forEach { student ->
                             StudentJournalRow(
                                 student = student,
                                 markType = selectedMarkType,
+                                gradeOptions = gradeOptions,
                                 enabled = !isJournalSaving,
                                 onSetAttendance = { was -> onSetAttendance(student.idStud, was) },
                                 onSetMark = { mark -> onSetMark(student.idStud, selectedMarkType, mark) }
@@ -326,6 +334,7 @@ private fun FilterChipButton(
 private fun StudentJournalRow(
     student: StudentJournalEntry,
     markType: Int,
+    gradeOptions: List<String>,
     enabled: Boolean,
     onSetAttendance: (Int) -> Unit,
     onSetMark: (String) -> Unit
@@ -370,44 +379,49 @@ private fun StudentJournalRow(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf("1", "2", "3", "4", "5", "-").forEach { value ->
-                val isSelected = (value != "-" && currentMark == value) || (value == "-" && currentMark.isEmpty())
-                val displayText = if (value == "-") "—" else value
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(28.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(
-                            when {
-                                !canGrade -> colorScheme.surface.copy(alpha = 0.4f)
-                                isSelected && value != "-" -> BlueAccent
-                                else -> colorScheme.surface
-                            }
-                        )
-                        .border(
-                            1.dp,
-                            if (isSelected && value != "-") BlueAccent else colorScheme.outline.copy(alpha = 0.5f),
-                            RoundedCornerShape(7.dp)
-                        )
-                        .clickable(enabled = canGrade) { onSetMark(value) },
-                    contentAlignment = Alignment.Center
+        val rows = gradeOptions.chunked(7)
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            rows.forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = displayText,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = when {
-                            !canGrade -> colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                            isSelected && value != "-" -> Color.White
-                            else -> colorScheme.onSurface
+                    rowItems.forEach { value ->
+                        val isSelected = (value != "-" && currentMark == value) || (value == "-" && currentMark.isEmpty())
+                        val displayText = if (value == "-") "—" else value
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(
+                                    when {
+                                        !canGrade -> colorScheme.surface.copy(alpha = 0.4f)
+                                        isSelected && value != "-" -> BlueAccent
+                                        else -> colorScheme.surface
+                                    }
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isSelected && value != "-") BlueAccent else colorScheme.outline.copy(alpha = 0.5f),
+                                    RoundedCornerShape(7.dp)
+                                )
+                                .clickable(enabled = canGrade) { onSetMark(value) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = displayText,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = when {
+                                    !canGrade -> colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                    isSelected && value != "-" -> Color.White
+                                    else -> colorScheme.onSurface
+                                }
+                            )
                         }
-                    )
+                    }
                 }
             }
         }
