@@ -553,7 +553,11 @@ class OmniRepository(private val context: Context) {
     }
 
     suspend fun loadLessonJournal(lesson: Lesson, groupId: String = ""): Result<LessonJournal> {
+        var activeCookie = ""
+        var activeHash = ""
         val res = withCitySessionRetry(lesson.branchId) { session ->
+            activeCookie = session.cookieStr
+            activeHash = session.idLocalHash
             apiClient.fetchPresents(
                 cookieStr = session.cookieStr,
                 idLocalHash = session.idLocalHash,
@@ -568,7 +572,12 @@ class OmniRepository(private val context: Context) {
         }
         val journal = OmniScheduleParser.parseLessonJournal(res.getOrThrow())
             ?: return Result.failure(Exception("Список студентов для этой пары недоступен"))
-        return Result.success(journal)
+        val marks = if (activeCookie.isNotEmpty()) {
+            apiClient.fetchMarksSelects(activeCookie, activeHash).getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        return Result.success(journal.copy(allowedMarks = marks))
     }
 
     suspend fun saveLessonTheme(

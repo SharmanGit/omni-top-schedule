@@ -313,8 +313,9 @@ fun LessonDetailSheet(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    val isFivePointScale = lesson.branchCategory == "COLLEGE" || lesson.branchCategory == "SCHOOL"
-                    val gradeOptions = if (isFivePointScale) {
+                    val gradeOptions = if (journal.allowedMarks.isNotEmpty()) {
+                        journal.allowedMarks.filter { it != "-" } + "-"
+                    } else if (lesson.branchCategory == "COLLEGE" || lesson.branchCategory == "SCHOOL") {
                         listOf("1", "2", "3", "4", "5", "-")
                     } else {
                         listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "-")

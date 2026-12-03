@@ -490,6 +490,45 @@ class OmniApiClient {
         postAuthenticatedJson("/presents/set-mark", payload, cookieStr, idLocalHash)
     }
 
+    suspend fun fetchMarksSelects(cookieStr: String, idLocalHash: String): Result<List<String>> = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url("$BASE_URL/auth/get-marks-selects")
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Cookie", cookieStr)
+                .header("id-local-hash", idLocalHash)
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", "$BASE_URL/")
+                .header("Origin", BASE_URL)
+                .header("X-Requested-With", "XMLHttpRequest")
+                .get()
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string() ?: "[]"
+                checkSessionValid(resp.code, body)
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception("HTTP ${resp.code}"))
+                }
+                val trimmed = body.trim()
+                if (!trimmed.startsWith("[")) {
+                    return@withContext Result.success(emptyList())
+                }
+                val arr = org.json.JSONArray(trimmed)
+                val marks = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i, "").trim()
+                    if (v.isNotEmpty() && v != "-") {
+                        marks.add(v)
+                    }
+                }
+                Result.success(marks)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private fun checkSessionValid(code: Int, body: String) {
         if (code in listOf(302, 401, 403)) {
             throw SessionExpiredException("HTTP $code: Сессия истекла")
