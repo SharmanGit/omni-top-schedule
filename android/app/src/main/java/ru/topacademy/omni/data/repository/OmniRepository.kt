@@ -421,6 +421,15 @@ class OmniRepository(private val context: Context) {
         )
         db.taskDao().insertTaskQueue(entity)
         RepoLog.d("OmniRepo", "Synced tasks across branches: $totalHw HW, $totalReviews reviews, ${allStudents.size} students")
+        val queue = TaskQueue(
+            newHomeworkCount = totalHw,
+            pendingReviewsCount = totalReviews,
+            oldestHwWaitDays = maxHwDays,
+            oldestReviewWaitDays = maxReviewDays,
+            oldestHwWaitHours = maxHwHours,
+            reviewStudents = allStudents
+        )
+        ru.topacademy.omni.domain.util.ReviewReminderHelper.maybeNotifyUrgentReviews(context, queue)
         return Result.success(Unit)
     }
 

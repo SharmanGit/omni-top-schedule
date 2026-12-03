@@ -20,6 +20,9 @@ import ru.topacademy.omni.domain.model.LessonJournal
 import ru.topacademy.omni.domain.model.TaskQueue
 import ru.topacademy.omni.domain.model.TeacherProfile
 import ru.topacademy.omni.domain.model.WeekSchedule
+import ru.topacademy.omni.domain.util.AppUpdateChecker
+import ru.topacademy.omni.domain.util.AppUpdateInfo
+import ru.topacademy.omni.domain.util.ReviewReminderHelper
 import java.time.LocalDate
 
 data class MainUiState(
@@ -49,7 +52,9 @@ data class MainUiState(
     val availableCalendars: List<DeviceCalendar> = emptyList(),
     val calendarSyncedCount: Int = 0,
     val isCalendarSyncing: Boolean = false,
-    val calendarError: String? = null
+    val calendarError: String? = null,
+    val availableUpdate: AppUpdateInfo? = null,
+    val reviewReminderEnabled: Boolean = true
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -61,15 +66,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MainUiState(
             isLoggedIn = repository.isLoggedIn(),
             isDarkTheme = themePrefs.getBoolean("key_is_dark", true),
-            selectedDayOfWeek = LocalDate.now().dayOfWeek.value
+            selectedDayOfWeek = LocalDate.now().dayOfWeek.value,
+            reviewReminderEnabled = ReviewReminderHelper.isEnabled(application)
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
         observeData()
+        checkForAppUpdateSilently()
         if (repository.isLoggedIn()) {
             refresh()
+        }
+    }
+
+    private fun checkForAppUpdateSilently() {
+        viewModelScope.launch {
+            val currentVersion = AppUpdateChecker.getCurrentVersionName(getApplication())
+            val res = AppUpdateChecker.checkLatestRelease(currentVersion)
+            val info = res.getOrNull()
+            if (info != null) {
+                _uiState.update { it.copy(availableUpdate = info) }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update { it.copy(availableUpdate = null) }
+    }
+
+    fun setReviewReminderEnabled(enabled: Boolean) {
+        ReviewReminderHelper.setEnabled(getApplication(), enabled)
+        _uiState.update { it.copy(reviewReminderEnabled = enabled) }
+        if (enabled) {
+            ReviewReminderHelper.maybeNotifyUrgentReviews(getApplication(), _uiState.value.taskQueue)
         }
     }
 
@@ -300,9 +330,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun isLessonEditableToday(lesson: Lesson): Boolean {
+        val zone = ru.topacademy.omni.domain.util.BranchTimeZoneResolver.resolveZoneId(lesson.branchName)
+        val todayIso = java.time.Instant.now().atZone(zone).toLocalDate()
+            .format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE)
+        return lesson.date == todayIso
+    }
+
     fun saveLessonTheme(theme: String) {
         val lesson = _uiState.value.selectedLessonDetails ?: return
         val journal = _uiState.value.lessonJournal ?: return
+        if (!isLessonEditableToday(lesson)) {
+            _uiState.update { it.copy(journalError = "Редактирование доступно только за текущий день") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isJournalSaving = true, journalError = null) }
             val res = repository.saveLessonTheme(lesson, journal, theme)
@@ -329,6 +370,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setStudentAttendance(idStud: String, was: Int) {
         val lesson = _uiState.value.selectedLessonDetails ?: return
         val journal = _uiState.value.lessonJournal ?: return
+        if (!isLessonEditableToday(lesson)) {
+            _uiState.update { it.copy(journalError = "Редактирование доступно только за текущий день") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isJournalSaving = true, journalError = null) }
             val res = repository.setStudentAttendance(lesson, journal, idStud, was)
@@ -345,6 +390,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAllStudentsPresent() {
         val lesson = _uiState.value.selectedLessonDetails ?: return
         val journal = _uiState.value.lessonJournal ?: return
+        if (!isLessonEditableToday(lesson)) {
+            _uiState.update { it.copy(journalError = "Редактирование доступно только за текущий день") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isJournalSaving = true, journalError = null) }
             val res = repository.setAllStudentsPresent(lesson, journal)
@@ -361,6 +410,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setStudentMark(idStud: String, type: Int, mark: String) {
         val lesson = _uiState.value.selectedLessonDetails ?: return
         val journal = _uiState.value.lessonJournal ?: return
+        if (!isLessonEditableToday(lesson)) {
+            _uiState.update { it.copy(journalError = "Редактирование доступно только за текущий день") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isJournalSaving = true, journalError = null) }
             val res = repository.setStudentMark(lesson, journal, idStud, type, mark)

@@ -74,6 +74,12 @@ fun LessonDetailSheet(
 
     var themeInput by remember(lesson.id, journal?.curGroup) { mutableStateOf(journal?.theme ?: "") }
     var selectedMarkType by remember(lesson.id) { mutableIntStateOf(4) } // 4 = Работа на паре, 2 = Контрольная
+    val isEditableToday = remember(lesson.id, lesson.date, lesson.branchName) {
+        val zone = ru.topacademy.omni.domain.util.BranchTimeZoneResolver.resolveZoneId(lesson.branchName)
+        val todayIso = java.time.Instant.now().atZone(zone).toLocalDate()
+            .format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE)
+        lesson.date == todayIso
+    }
 
     LaunchedEffect(journal?.curGroup, journal?.theme) {
         if (journal != null) {
@@ -195,8 +201,12 @@ fun LessonDetailSheet(
             }
 
             Text(
-                text = "Данные студентов не сохраняются на устройстве",
-                color = colorScheme.onSurfaceVariant,
+                text = if (isEditableToday) {
+                    "Данные студентов не сохраняются на устройстве"
+                } else {
+                    "Только просмотр: редактирование доступно только за текущий день"
+                },
+                color = if (isEditableToday) colorScheme.onSurfaceVariant else AmberPrimary,
                 fontSize = 11.sp
             )
 
@@ -239,35 +249,38 @@ fun LessonDetailSheet(
                     onValueChange = { themeInput = it },
                     label = { Text("Тема занятия", fontSize = 12.sp) },
                     singleLine = true,
-                    enabled = !isJournalSaving && journal.canSetTheme,
+                    readOnly = !isEditableToday || !journal.canSetTheme,
+                    enabled = !isJournalSaving,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                if (isEditableToday) {
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = { onSaveTheme(themeInput) },
-                        enabled = !isJournalSaving && themeInput.isNotBlank() && journal.canSetTheme,
-                        modifier = Modifier.weight(1f).height(40.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = BlueAccent),
-                        shape = RoundedCornerShape(10.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Сохранить тему", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    }
-
-                    if (journal.students.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = onMarkAllPresent,
-                            enabled = !isJournalSaving,
-                            modifier = Modifier.height(40.dp),
+                        Button(
+                            onClick = { onSaveTheme(themeInput) },
+                            enabled = !isJournalSaving && themeInput.isNotBlank() && journal.canSetTheme,
+                            modifier = Modifier.weight(1f).height(40.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = BlueAccent),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text("Все были", fontSize = 12.sp)
+                            Text("Сохранить тему", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+
+                        if (journal.students.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onMarkAllPresent,
+                                enabled = !isJournalSaving,
+                                modifier = Modifier.height(40.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Все были", fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -313,7 +326,7 @@ fun LessonDetailSheet(
                                 student = student,
                                 markType = selectedMarkType,
                                 gradeOptions = gradeOptions,
-                                enabled = !isJournalSaving,
+                                enabled = isEditableToday && !isJournalSaving,
                                 onSetAttendance = { was -> onSetAttendance(student.idStud, was) },
                                 onSetMark = { mark -> onSetMark(student.idStud, selectedMarkType, mark) }
                             )

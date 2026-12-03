@@ -1,28 +1,41 @@
 package ru.topacademy.omni.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.topacademy.omni.data.parser.OmniScheduleParser
 import ru.topacademy.omni.domain.model.LessonStatus
 import ru.topacademy.omni.domain.util.LessonStateCalculator
+import ru.topacademy.omni.domain.util.ReviewReminderHelper
+import ru.topacademy.omni.ui.theme.AmberPrimary
+import ru.topacademy.omni.ui.theme.BlueAccent
 import ru.topacademy.omni.ui.MainUiState
 import ru.topacademy.omni.ui.MainViewModel
 import ru.topacademy.omni.ui.components.BottomLocationBar
@@ -110,6 +123,79 @@ fun MainScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            // Auto-detected App Update Banner
+            uiState.availableUpdate?.let { updateInfo ->
+                val bannerContext = LocalContext.current
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BlueAccent.copy(alpha = 0.14f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Доступно обновление v${updateInfo.latestVersion}",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            try {
+                                bannerContext.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo.downloadUrl))
+                                )
+                            } catch (_: Exception) {}
+                        }
+                    ) {
+                        Text("Обновить", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BlueAccent)
+                    }
+                    Text(
+                        text = "✕",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.sp,
+                        modifier = Modifier
+                            .clickable { viewModel.dismissUpdateBanner() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Urgent Review Reminder Banner (<= 3 days left)
+            val urgentReviewsCount = remember(uiState.taskQueue.reviewStudents) {
+                ReviewReminderHelper.countUrgentReviews(uiState.taskQueue.reviewStudents)
+            }
+            if (uiState.reviewReminderEnabled && urgentReviewsCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AmberPrimary.copy(alpha = 0.16f))
+                        .clickable { viewModel.openTasksSheet() }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "⏰ Написать отзывы (≤ 3 дн.): $urgentReviewsCount",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Открыть",
+                        color = AmberPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
@@ -213,6 +299,8 @@ fun MainScreen(
             onToggleCalendarSync = { enabled -> viewModel.setCalendarSyncEnabled(enabled) },
             onSelectCalendar = { id -> viewModel.selectCalendar(id) },
             onSyncCalendarNow = { viewModel.syncCalendarNow() },
+            reviewReminderEnabled = uiState.reviewReminderEnabled,
+            onToggleReviewReminder = { enabled -> viewModel.setReviewReminderEnabled(enabled) },
             onThemeChange = { isDark -> viewModel.setTheme(isDark) },
             onLogout = {
                 viewModel.closeProfileModal()

@@ -19,10 +19,12 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -31,13 +33,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.core.content.ContextCompat
 import ru.topacademy.omni.data.calendar.DeviceCalendar
+import ru.topacademy.omni.domain.util.AppUpdateChecker
 import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONObject
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.ExitToApp
@@ -86,6 +84,8 @@ fun ProfileBottomSheet(
     onToggleCalendarSync: (Boolean) -> Unit = {},
     onSelectCalendar: (Long) -> Unit = {},
     onSyncCalendarNow: () -> Unit = {},
+    reviewReminderEnabled: Boolean = true,
+    onToggleReviewReminder: (Boolean) -> Unit = {},
     onThemeChange: (Boolean) -> Unit,
     onLogout: () -> Unit,
     onDismiss: () -> Unit
@@ -435,6 +435,75 @@ fun ProfileBottomSheet(
 
             var showAboutDialog by remember { mutableStateOf(false) }
 
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Review Reminder Toggle Section
+            val notifLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { _ ->
+                onToggleReviewReminder(true)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Notifications,
+                        contentDescription = null,
+                        tint = if (isDarkTheme) AmberPrimary else BlueAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Напоминания об отзывах",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Уведомлять за 3 дня и менее до сдачи",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                Switch(
+                    checked = reviewReminderEnabled,
+                    onCheckedChange = { wantEnabled ->
+                        if (wantEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                calContext,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                onToggleReviewReminder(true)
+                            } else {
+                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        } else {
+                            onToggleReviewReminder(wantEnabled)
+                        }
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = if (isDarkTheme) AmberPrimary else BlueAccent
+                    )
+                )
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
 
             // About App Button
@@ -513,80 +582,22 @@ fun ProfileBottomSheet(
                 var updateErrorMsg by remember { mutableStateOf("") }
 
                 fun checkUpdates() {
-                    scope.launch(Dispatchers.IO) {
-                        withContext(Dispatchers.Main) {
-                            updateState = "CHECKING"
-                            updateErrorMsg = ""
-                        }
-                        try {
-                            val client = OkHttpClient.Builder()
-                                .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                                .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                                .followRedirects(true)
-                                .build()
-                            val request = Request.Builder()
-                                .url("https://api.github.com/repos/SharmanGit/omni-top-schedule/releases/latest")
-                                .header("Accept", "application/vnd.github.v3+json")
-                                .header("User-Agent", "OmniTOP-Android/$versionName")
-                                .build()
-                            client.newCall(request).execute().use { response ->
-                                if (response.isSuccessful) {
-                                    val jsonStr = response.body?.string() ?: ""
-                                    val json = JSONObject(jsonStr)
-                                    val tagName = json.optString("tag_name", "").removePrefix("v").trim()
-                                    val htmlUrl = json.optString("html_url", "https://github.com/SharmanGit/omni-top-schedule/releases/latest")
-                                    var downloadUrl = htmlUrl
-                                    val assets = json.optJSONArray("assets")
-                                    if (assets != null) {
-                                        for (i in 0 until assets.length()) {
-                                            val asset = assets.getJSONObject(i)
-                                            val name = asset.optString("name", "")
-                                            if (name.endsWith(".apk", ignoreCase = true)) {
-                                                downloadUrl = asset.optString("browser_download_url", htmlUrl)
-                                                break
-                                            }
-                                        }
-                                    }
-
-                                    val curParts = versionName.removePrefix("v").split("-")[0].split(".").mapNotNull { it.toIntOrNull() }
-                                    val newParts = tagName.split("-")[0].split(".").mapNotNull { it.toIntOrNull() }
-                                    var isNewer = false
-                                    val maxLen = maxOf(curParts.size, newParts.size)
-                                    for (i in 0 until maxLen) {
-                                        val n = newParts.getOrElse(i) { 0 }
-                                        val c = curParts.getOrElse(i) { 0 }
-                                        if (n > c) {
-                                            isNewer = true
-                                            break
-                                        }
-                                        if (n < c) break
-                                    }
-
-                                    withContext(Dispatchers.Main) {
-                                        if (isNewer && tagName.isNotEmpty()) {
-                                            latestVersionName = tagName
-                                            apkDownloadUrl = downloadUrl
-                                            updateState = "AVAILABLE"
-                                        } else {
-                                            updateState = "UP_TO_DATE"
-                                        }
-                                    }
-                                } else if (response.code == 404) {
-                                    withContext(Dispatchers.Main) {
-                                        updateState = "UP_TO_DATE"
-                                    }
-                                } else {
-                                    withContext(Dispatchers.Main) {
-                                        updateErrorMsg = "Ошибка HTTP ${response.code}"
-                                        updateState = "ERROR"
-                                    }
-                                }
+                    scope.launch {
+                        updateState = "CHECKING"
+                        updateErrorMsg = ""
+                        val res = AppUpdateChecker.checkLatestRelease(versionName)
+                        if (res.isSuccess) {
+                            val info = res.getOrNull()
+                            if (info != null) {
+                                latestVersionName = info.latestVersion
+                                apkDownloadUrl = info.downloadUrl
+                                updateState = "AVAILABLE"
+                            } else {
+                                updateState = "UP_TO_DATE"
                             }
-                        } catch (e: Exception) {
-                            withContext(Dispatchers.Main) {
-                                updateErrorMsg = e.localizedMessage ?: "Сетевая ошибка"
-                                updateState = "ERROR"
-                            }
+                        } else {
+                            updateErrorMsg = res.exceptionOrNull()?.localizedMessage ?: "Сетевая ошибка"
+                            updateState = "ERROR"
                         }
                     }
                 }
