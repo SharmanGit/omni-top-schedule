@@ -82,16 +82,7 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
             echo "$KEYSTORE_B64" | base64 -d > android/release.jks
-            sed 's/^            //' <<'PY' | python3 -
-            import os
-            def esc(val: str) -> str:
-                return val.replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t').replace(':', '\\:').replace('=', '\\=')
-            with open('android/keystore.properties', 'w', encoding='utf-8') as f:
-                f.write("storeFile=release.jks\n")
-                f.write(f"storePassword={esc(os.environ['STORE_PASS'])}\n")
-                f.write(f"keyAlias={esc(os.environ['KEY_ALIAS'])}\n")
-                f.write(f"keyPassword={esc(os.environ['KEY_PASS'])}\n")
-            PY
+            python3 -c 'import os; esc=lambda v: v.replace("\\","\\\\").replace("\n","\\n").replace("\r","\\r").replace("\t","\\t").replace(":","\\:").replace("=","\\="); open("android/keystore.properties","w",encoding="utf-8").write("storeFile=release.jks\nstorePassword="+esc(os.environ["STORE_PASS"])+"\nkeyAlias="+esc(os.environ["KEY_ALIAS"])+"\nkeyPassword="+esc(os.environ["KEY_PASS"])+"\n")'
             echo "Configured release signing from GitHub Secrets."
           else
             echo "::error::ANDROID_KEYSTORE_* secrets are not configured; cannot sign release APK."
