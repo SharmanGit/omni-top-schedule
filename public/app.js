@@ -326,8 +326,9 @@ function updateHeaderAndWeekControls() {
 
   const countEl = document.getElementById('tasks-header-count');
   if (countEl && state.data.tasks) {
-    const reviewsCount = state.data.tasks.pendingReviewsCount || 31;
-    countEl.textContent = `${state.data.tasks.newHomeworkToCheck || 2} ДЗ • ${pluralizeReviews(reviewsCount)}`;
+    const reviewsCount = state.data.tasks.pendingReviewsCount ?? 0;
+    const hwCount = state.data.tasks.newHomeworkToCheck ?? 0;
+    countEl.textContent = `${hwCount} ДЗ • ${pluralizeReviews(reviewsCount)}`;
   }
 
   const weekLabel = document.getElementById('week-range-label');
@@ -437,7 +438,7 @@ function renderSourcesModalList(filterQuery = '') {
     return `
       <label class="flex items-center justify-between p-2 rounded-xl hover:bg-slate-800/60 theme-item-bg cursor-pointer select-none transition">
         <div class="flex items-center gap-2.5">
-          <input type="checkbox" onchange="toggleTempBranch('${safeId}', this.checked)" ${isChecked ? 'checked' : ''} class="w-4 h-4 rounded bg-[#121c2e] theme-input-bg border-slate-700 theme-border text-blue-600 accent-blue-600 cursor-pointer">
+          <input type="checkbox" data-branch-id="${safeId}" ${isChecked ? 'checked' : ''} class="w-4 h-4 rounded bg-[#121c2e] theme-input-bg border-slate-700 theme-border text-blue-600 accent-blue-600 cursor-pointer">
           <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${branchColor}"></span>
           <span class="text-xs font-medium text-slate-200 theme-text-primary">${escapeHtml(b.name)}</span>
         </div>
@@ -504,7 +505,7 @@ function renderDayRibbon() {
         : (isLight ? 'text-blue-600' : 'text-amber-300');
 
       return `
-        <button onclick="selectDay('${escapeHtml(d.id)}')" class="flex-1 min-w-[54px] max-w-[84px] flex flex-col items-center justify-between h-[72px] py-1.5 px-0.5 rounded-2xl transition-colors duration-150 relative cursor-pointer ${todayClasses}">
+        <button data-day-id="${escapeHtml(d.id)}" class="flex-1 min-w-[54px] max-w-[84px] flex flex-col items-center justify-between h-[72px] py-1.5 px-0.5 rounded-2xl transition-colors duration-150 relative cursor-pointer ${todayClasses}">
           <span class="text-3xs font-black uppercase tracking-wider ${todayBadgeColor}">Сегодня</span>
           <span class="text-xs uppercase font-extrabold ${isSelected ? 'text-white' : (isLight ? 'text-slate-900' : 'text-slate-100')} -mt-0.5">${escapeHtml(d.dayName)}</span>
           ${d.date ? `<span class="text-2xs font-mono opacity-80 -mt-1">${escapeHtml(d.date)}</span>` : ''}
@@ -527,7 +528,7 @@ function renderDayRibbon() {
     }
 
     return `
-      <button onclick="selectDay('${escapeHtml(d.id)}')" class="flex-1 min-w-[42px] max-w-[70px] flex flex-col items-center justify-between h-[58px] py-1.5 px-0.5 rounded-2xl transition-colors duration-150 relative cursor-pointer ${regularClasses}">
+      <button data-day-id="${escapeHtml(d.id)}" class="flex-1 min-w-[42px] max-w-[70px] flex flex-col items-center justify-between h-[58px] py-1.5 px-0.5 rounded-2xl transition-colors duration-150 relative cursor-pointer ${regularClasses}">
         <span class="text-2xs uppercase font-semibold ${isSelected ? 'text-white' : (isLight ? 'text-slate-600' : 'text-slate-400')}">${escapeHtml(d.dayName)}</span>
         ${d.date ? `<span class="text-3xs font-mono opacity-70 -mt-1">${escapeHtml(d.date)}</span>` : ''}
         <div class="flex items-center gap-1">
@@ -593,7 +594,7 @@ function renderLessons() {
     const branchColor = getBranchColor(l.branchId);
 
     return `
-      <div class="${cardClass} relative overflow-hidden" onclick="openLessonModal('${escapeHtml(l.id)}')">
+      <div class="${cardClass} relative overflow-hidden" data-lesson-id="${escapeHtml(l.id)}">
         ${liveBadgeHtml}
 
         <!-- Top row: Time & Pair Index -->
@@ -666,7 +667,7 @@ function openLessonModal(id) {
         </div>
         <h2 class="text-base font-bold text-white theme-text-primary mt-1.5">${escapeHtml(found.subject)}</h2>
       </div>
-      <button onclick="closeLessonModal()" class="theme-close-btn" title="Закрыть">
+      <button data-action="close-lesson-modal" class="theme-close-btn" title="Закрыть">
         ✕
       </button>
     </div>
@@ -701,7 +702,7 @@ function openLessonModal(id) {
       </div>
 
       <div class="pt-2">
-        <button onclick="openOmniJournal('${escapeHtml(found.group)}')" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-semibold py-2.5 rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shadow-md shadow-blue-600/30">
+        <button data-action="open-omni-journal" data-group="${escapeHtml(found.group)}" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-semibold py-2.5 rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shadow-md shadow-blue-600/30">
           <span>Открыть электронный журнал</span>
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
         </button>
@@ -848,7 +849,87 @@ function updateClock() {
   }
 }
 
+function bindEventListeners() {
+  const on = (id, event, handler) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener(event, handler);
+  };
+
+  on('profile-menu-btn', 'click', () => openProfileMenu());
+  on('tasks-header-btn', 'click', () => openTasksModal());
+  on('prev-week-btn', 'click', () => changeWeek(-1));
+  on('reset-week-btn', 'click', () => resetToCurrentWeek());
+  on('next-week-btn', 'click', () => changeWeek(1));
+
+  const loginEnterHandler = (e) => {
+    if (e.key === 'Enter') loginTeacher();
+  };
+  on('login-input-email', 'keydown', loginEnterHandler);
+  on('login-input-pass', 'keydown', loginEnterHandler);
+  on('login-submit-btn', 'click', () => loginTeacher());
+  on('login-theme-btn', 'click', () => toggleTheme());
+  on('location-btn', 'click', () => openSourcesModal());
+
+  on('profile-modal-close-btn', 'click', () => closeProfileMenu());
+  on('theme-btn-dark', 'click', () => setTheme('dark'));
+  on('theme-btn-light', 'click', () => setTheme('light'));
+  on('auth-action-btn', 'click', () => handleAuthAction());
+
+  on('sources-modal', 'click', (e) => {
+    if (e.target && e.target.id === 'sources-modal') closeSourcesModal();
+  });
+  on('sources-reset-btn', 'click', () => resetSourcesSelection());
+  on('sources-search-input', 'input', () => filterSourcesModalList());
+  on('sources-cancel-btn', 'click', () => closeSourcesModal());
+  on('sources-apply-btn', 'click', () => applySourcesSelection());
+
+  on('lesson-modal', 'click', (e) => {
+    if (e.target && e.target.id === 'lesson-modal') closeLessonModal();
+  });
+  on('tasks-modal', 'click', (e) => {
+    if (e.target && e.target.id === 'tasks-modal') closeTasksModal();
+  });
+  on('tasks-modal-close-x-btn', 'click', () => closeTasksModal());
+  on('tasks-modal-close-btn', 'click', () => closeTasksModal());
+  on('tasks-modal-journal-btn', 'click', () => openOmniJournal());
+
+  // Delegated listeners for dynamically rendered elements (CSP-safe)
+  on('sources-modal-items', 'change', (e) => {
+    const input = e.target.closest('input[data-branch-id]');
+    if (input) {
+      toggleTempBranch(input.dataset.branchId, input.checked);
+    }
+  });
+
+  on('day-ribbon', 'click', (e) => {
+    const btn = e.target.closest('button[data-day-id]');
+    if (btn) {
+      selectDay(btn.dataset.dayId);
+    }
+  });
+
+  on('lessons-list', 'click', (e) => {
+    const card = e.target.closest('[data-lesson-id]');
+    if (card) {
+      openLessonModal(card.dataset.lessonId);
+    }
+  });
+
+  on('lesson-modal-content', 'click', (e) => {
+    const closeBtn = e.target.closest('[data-action="close-lesson-modal"]');
+    if (closeBtn) {
+      closeLessonModal();
+      return;
+    }
+    const journalBtn = e.target.closest('[data-action="open-omni-journal"]');
+    if (journalBtn) {
+      openOmniJournal(journalBtn.dataset.group || '');
+    }
+  });
+}
+
 window.addEventListener('DOMContentLoaded', async () => {
+  bindEventListeners();
   const urlParams = new URLSearchParams(window.location.search);
   if (urlParams.get('logout') === '1') {
     state.isAuthenticated = false;

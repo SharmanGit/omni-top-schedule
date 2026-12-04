@@ -118,13 +118,17 @@ class OmniRepository(private val context: Context) {
 
     private val sessionMutex = Mutex()
 
-    private suspend fun ensureCityActive(targetCityId: String): Result<UserSession> = sessionMutex.withLock {
+    private suspend fun ensureCityActiveLocked(targetCityId: String): Result<UserSession> {
         var session = sessionManager.getSession() ?: relogin().getOrNull()
-            ?: return@withLock Result.failure(Exception("Нет активной сессии"))
+            ?: return Result.failure(Exception("Нет активной сессии"))
+
+        if (targetCityId.isBlank()) {
+            return Result.success(session)
+        }
 
         val currentCity = apiClient.getActiveCityId(session.cookieStr)
         if (currentCity == targetCityId) {
-            return@withLock Result.success(session)
+            return Result.success(session)
         }
 
         RepoLog.i("OmniRepo", "Switching active city from $currentCity to $targetCityId...")
@@ -137,7 +141,7 @@ class OmniRepository(private val context: Context) {
             }
         }
 
-        if (res.isSuccess) {
+        return if (res.isSuccess) {
             val newCookie = res.getOrThrow()
             val updated = session.copy(cookieStr = newCookie)
             sessionManager.saveSession(updated)
@@ -203,12 +207,12 @@ class OmniRepository(private val context: Context) {
 
         val aggregatedLessons = mutableListOf<Lesson>()
         val branchesToQuery = if (currentSession.branches.isNotEmpty()) currentSession.branches else {
-            listOf(ru.topacademy.omni.data.network.BranchSession(cityId = "95", cityName = "Барнаул", cookieStr = currentSession.cookieStr, idLocalHash = currentSession.idLocalHash))
+            val fallbackCityId = apiClient.getActiveCityId(currentSession.cookieStr).orEmpty()
+            listOf(ru.topacademy.omni.data.network.BranchSession(cityId = fallbackCityId, cityName = "Основной филиал", cookieStr = currentSession.cookieStr, idLocalHash = currentSession.idLocalHash))
         }
 
         RepoLog.d("OmniRepo", "syncWeekSchedule for week=$weekOffset across ${branchesToQuery.size} branches")
 
-        var hasRelogged = false
         val succeededBranchIds = mutableSetOf<String>()
         val failedBranchIds = mutableSetOf<String>()
         var lastError: Throwable? = null
@@ -222,37 +226,12 @@ class OmniRepository(private val context: Context) {
                 colorHex = OmniScheduleParser.getBranchColor(branchSession.cityName, OmniScheduleParser.classifyBranch(branchSession.cityName))
             )
 
-            val citySwitchRes = ensureCityActive(branch.cityId)
-            if (citySwitchRes.isFailure) {
-                lastError = citySwitchRes.exceptionOrNull()
-                failedBranchIds.add(branch.cityId)
-                RepoLog.e("OmniRepo", "Branch ${branch.cityName} city switch failed: ${lastError?.message}")
-                continue
-            }
-            var activeSession = citySwitchRes.getOrThrow()
-
-            var schedRes = apiClient.fetchSchedule(
-                cookieStr = activeSession.cookieStr,
-                idLocalHash = activeSession.idLocalHash,
-                weekOffset = weekOffset
-            )
-
-            if (schedRes.isFailure && schedRes.exceptionOrNull() is OmniApiClient.SessionExpiredException && !hasRelogged) {
-                RepoLog.w("OmniRepo", "Session expired during fetchSchedule. Triggering implicit relogin...")
-                val refreshed = relogin().getOrNull()
-                if (refreshed != null) {
-                    hasRelogged = true
-                    currentSession = refreshed
-                    val retrySwitch = ensureCityActive(branch.cityId)
-                    if (retrySwitch.isSuccess) {
-                        activeSession = retrySwitch.getOrThrow()
-                        schedRes = apiClient.fetchSchedule(
-                            cookieStr = activeSession.cookieStr,
-                            idLocalHash = activeSession.idLocalHash,
-                            weekOffset = weekOffset
-                        )
-                    }
-                }
+            val schedRes = withCitySessionRetry(branch.cityId) { activeSession ->
+                apiClient.fetchSchedule(
+                    cookieStr = activeSession.cookieStr,
+                    idLocalHash = activeSession.idLocalHash,
+                    weekOffset = weekOffset
+                )
             }
 
             if (schedRes.isSuccess) {
@@ -357,7 +336,8 @@ class OmniRepository(private val context: Context) {
             ?: return Result.failure(Exception("Нет активной сессии"))
         var currentSession = initialSession
         val branchesToQuery = if (currentSession.branches.isNotEmpty()) currentSession.branches else {
-            listOf(ru.topacademy.omni.data.network.BranchSession(cityId = "95", cityName = "Барнаул", cookieStr = currentSession.cookieStr, idLocalHash = currentSession.idLocalHash))
+            val fallbackCityId = apiClient.getActiveCityId(currentSession.cookieStr).orEmpty()
+            listOf(ru.topacademy.omni.data.network.BranchSession(cityId = fallbackCityId, cityName = "Основной филиал", cookieStr = currentSession.cookieStr, idLocalHash = currentSession.idLocalHash))
         }
 
         var totalHw = 0
@@ -368,26 +348,10 @@ class OmniRepository(private val context: Context) {
         val allStudents = mutableListOf<ReviewStudent>()
         val seenStudentNames = mutableSetOf<String>()
 
-        var hasRelogged = false
         var anyTasksSucceeded = false
         for (b in branchesToQuery) {
-            val citySwitchRes = ensureCityActive(b.cityId)
-            if (citySwitchRes.isFailure) continue
-            var activeSession = citySwitchRes.getOrThrow()
-            var tasksRes = apiClient.fetchTasks(activeSession.cookieStr, activeSession.idLocalHash)
-
-            if (tasksRes.isFailure && tasksRes.exceptionOrNull() is OmniApiClient.SessionExpiredException && !hasRelogged) {
-                RepoLog.w("OmniRepo", "Session expired during fetchTasks. Triggering implicit relogin...")
-                val refreshed = relogin().getOrNull()
-                if (refreshed != null) {
-                    hasRelogged = true
-                    currentSession = refreshed
-                    val retrySwitch = ensureCityActive(b.cityId)
-                    if (retrySwitch.isSuccess) {
-                        activeSession = retrySwitch.getOrThrow()
-                        tasksRes = apiClient.fetchTasks(activeSession.cookieStr, activeSession.idLocalHash)
-                    }
-                }
+            val tasksRes = withCitySessionRetry(b.cityId) { activeSession ->
+                apiClient.fetchTasks(activeSession.cookieStr, activeSession.idLocalHash)
             }
 
             if (tasksRes.isSuccess) {
@@ -443,33 +407,16 @@ class OmniRepository(private val context: Context) {
             return true
         }
 
-        val targetCity = lesson.branchId.ifEmpty { "430" }
-        val sessionResult = ensureCityActive(targetCity)
-        var activeSession = sessionResult.getOrNull() ?: sessionManager.getSession() ?: relogin().getOrNull()
-            ?: return lesson.isAttendanceMarked
+        RepoLog.i("OmniRepo", "Checking attendance for ${lesson.date} lenta=${lesson.lentaNum} group=${lesson.group} branch=${lesson.branchName} (city=${lesson.branchId})")
 
-        RepoLog.i("OmniRepo", "Checking attendance for ${lesson.date} lenta=${lesson.lentaNum} group=${lesson.group} branch=${lesson.branchName} (city=$targetCity)")
-
-        var res = apiClient.fetchPresents(
-            cookieStr = activeSession.cookieStr,
-            idLocalHash = activeSession.idLocalHash,
-            lenta = lesson.lentaNum,
-            group = lesson.group,
-            date = lesson.date
-        )
-
-        if (res.isFailure && res.exceptionOrNull() is OmniApiClient.SessionExpiredException) {
-            val refreshed = relogin().getOrNull()
-            if (refreshed != null) {
-                activeSession = ensureCityActive(targetCity).getOrNull() ?: refreshed
-                res = apiClient.fetchPresents(
-                    cookieStr = activeSession.cookieStr,
-                    idLocalHash = activeSession.idLocalHash,
-                    lenta = lesson.lentaNum,
-                    group = lesson.group,
-                    date = lesson.date
-                )
-            }
+        val res = withCitySessionRetry(lesson.branchId) { activeSession ->
+            apiClient.fetchPresents(
+                cookieStr = activeSession.cookieStr,
+                idLocalHash = activeSession.idLocalHash,
+                lenta = lesson.lentaNum,
+                group = lesson.group,
+                date = lesson.date
+            )
         }
 
         if (res.isSuccess) {
@@ -509,7 +456,9 @@ class OmniRepository(private val context: Context) {
             val isPast = if (endInstant != null) {
                 nowInstant.isAfter(endInstant)
             } else {
-                targetDate < java.time.LocalDate.now().format(isoFormatter)
+                val zone = ru.topacademy.omni.domain.util.BranchTimeZoneResolver.resolveZoneId(lesson.branchName)
+                val branchTodayIso = nowInstant.atZone(zone).toLocalDate().format(isoFormatter)
+                targetDate < branchTodayIso
             }
 
             if (isPast) {
@@ -520,11 +469,11 @@ class OmniRepository(private val context: Context) {
 
     suspend fun syncAttendanceForPastWeekLessons(weekOffset: Int) {
         val weekDates = OmniScheduleParser.getWeekDates(weekOffset)
-        val todayIso = java.time.LocalDate.now().format(isoFormatter)
+        val tomorrowIso = java.time.LocalDate.now().plusDays(1).format(isoFormatter)
 
         for (d in weekDates) {
             val dateStr = d.format(isoFormatter)
-            if (dateStr <= todayIso) {
+            if (dateStr <= tomorrowIso) {
                 syncAttendanceForDay(d.dayOfWeek.value, weekOffset)
             }
         }
@@ -537,28 +486,25 @@ class OmniRepository(private val context: Context) {
 
     // MARK: - Ephemeral In-Memory Lesson Journal (no student data stored on disk)
 
-    private suspend fun withCitySessionRetry(
+    private suspend fun <T> withCitySessionRetry(
         branchId: String,
-        call: suspend (UserSession) -> Result<String>
-    ): Result<String> {
-        val targetCity = branchId.ifEmpty { "430" }
-        var session = ensureCityActive(targetCity).getOrElse { return Result.failure(it) }
+        call: suspend (UserSession) -> Result<T>
+    ): Result<T> = sessionMutex.withLock {
+        val fallbackBranchId = sessionManager.getSession()?.branches?.firstOrNull()?.cityId ?: ""
+        val targetCity = branchId.ifEmpty { fallbackBranchId }
+        var session = ensureCityActiveLocked(targetCity).getOrElse { return@withLock Result.failure(it) }
         var res = call(session)
         if (res.isFailure && res.exceptionOrNull() is OmniApiClient.SessionExpiredException) {
-            val refreshed = relogin().getOrNull() ?: return res
-            session = ensureCityActive(targetCity).getOrDefault(refreshed)
+            val refreshed = relogin().getOrNull() ?: return@withLock res
+            session = ensureCityActiveLocked(targetCity).getOrDefault(refreshed)
             res = call(session)
         }
-        return res
+        res
     }
 
     suspend fun loadLessonJournal(lesson: Lesson, groupId: String = ""): Result<LessonJournal> {
-        var activeCookie = ""
-        var activeHash = ""
         val res = withCitySessionRetry(lesson.branchId) { session ->
-            activeCookie = session.cookieStr
-            activeHash = session.idLocalHash
-            apiClient.fetchPresents(
+            val presentsRes = apiClient.fetchPresents(
                 cookieStr = session.cookieStr,
                 idLocalHash = session.idLocalHash,
                 lenta = lesson.lentaNum,
@@ -566,16 +512,21 @@ class OmniRepository(private val context: Context) {
                 date = lesson.date,
                 groupId = groupId
             )
+            presentsRes.map { rawHtml ->
+                val marks = apiClient.fetchMarksSelects(session.cookieStr, session.idLocalHash)
+                    .getOrDefault(emptyList())
+                rawHtml to marks
+            }
         }
         if (res.isFailure) {
             return Result.failure(res.exceptionOrNull() ?: Exception("Не удалось загрузить журнал"))
         }
-        val journal = OmniScheduleParser.parseLessonJournal(res.getOrThrow())
+        val (rawHtml, marks) = res.getOrThrow()
+        val journal = OmniScheduleParser.parseLessonJournal(rawHtml)
             ?: return Result.failure(Exception("Список студентов для этой пары недоступен"))
-        val marks = if (activeCookie.isNotEmpty()) {
-            apiClient.fetchMarksSelects(activeCookie, activeHash).getOrDefault(emptyList())
-        } else {
-            emptyList()
+        val isMarked = OmniScheduleParser.parseAttendanceStatus(rawHtml) == true || journal.theme.isNotBlank()
+        if (isMarked && !lesson.isAttendanceMarked) {
+            db.lessonDao().updateAttendanceStatus(lesson.id, true)
         }
         return Result.success(journal.copy(allowedMarks = marks))
     }

@@ -147,9 +147,12 @@ fun MainScreen(
                     TextButton(
                         onClick = {
                             try {
-                                bannerContext.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo.downloadUrl))
-                                )
+                                val parsedUri = Uri.parse(updateInfo.downloadUrl)
+                                if (parsedUri.scheme.equals("https", ignoreCase = true)) {
+                                    bannerContext.startActivity(
+                                        Intent(Intent.ACTION_VIEW, parsedUri)
+                                    )
+                                }
                             } catch (_: Exception) {}
                         }
                     ) {

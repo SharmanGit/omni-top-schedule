@@ -17,6 +17,16 @@ object AppUpdateChecker {
 
     private const val RELEASES_URL =
         "https://api.github.com/repos/SharmanGit/omni-top-schedule/releases/latest"
+    private const val FALLBACK_RELEASE_PAGE =
+        "https://github.com/SharmanGit/omni-top-schedule/releases/latest"
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     fun getCurrentVersionName(context: Context): String {
         return try {
@@ -28,12 +38,6 @@ object AppUpdateChecker {
 
     suspend fun checkLatestRelease(currentVersion: String): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
         try {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .build()
-
             val request = Request.Builder()
                 .url(RELEASES_URL)
                 .header("Accept", "application/vnd.github.v3+json")
@@ -51,10 +55,8 @@ object AppUpdateChecker {
                 val jsonStr = response.body?.string() ?: ""
                 val json = JSONObject(jsonStr)
                 val tagName = json.optString("tag_name", "").removePrefix("v").trim()
-                val htmlUrl = json.optString(
-                    "html_url",
-                    "https://github.com/SharmanGit/omni-top-schedule/releases/latest"
-                )
+                val rawHtmlUrl = json.optString("html_url", FALLBACK_RELEASE_PAGE)
+                val htmlUrl = if (rawHtmlUrl.startsWith("https://", ignoreCase = true)) rawHtmlUrl else FALLBACK_RELEASE_PAGE
                 var downloadUrl = htmlUrl
                 val assets = json.optJSONArray("assets")
                 if (assets != null) {
@@ -62,7 +64,10 @@ object AppUpdateChecker {
                         val asset = assets.getJSONObject(i)
                         val name = asset.optString("name", "")
                         if (name.endsWith(".apk", ignoreCase = true)) {
-                            downloadUrl = asset.optString("browser_download_url", htmlUrl)
+                            val candidateUrl = asset.optString("browser_download_url", htmlUrl)
+                            if (candidateUrl.startsWith("https://", ignoreCase = true)) {
+                                downloadUrl = candidateUrl
+                            }
                             break
                         }
                     }

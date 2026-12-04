@@ -82,10 +82,20 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
             echo "$KEYSTORE_B64" | base64 -d > android/release.jks
-            printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$STORE_PASS" "$KEY_ALIAS" "$KEY_PASS" > android/keystore.properties
+            python3 - <<'PY'
+import os
+def esc(val: str) -> str:
+    return val.replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t').replace(':', '\\:').replace('=', '\\=')
+with open('android/keystore.properties', 'w', encoding='utf-8') as f:
+    f.write(f"storeFile=release.jks\n")
+    f.write(f"storePassword={esc(os.environ['STORE_PASS'])}\n")
+    f.write(f"keyAlias={esc(os.environ['KEY_ALIAS'])}\n")
+    f.write(f"keyPassword={esc(os.environ['KEY_PASS'])}\n")
+PY
             echo "Configured release signing from GitHub Secrets."
           else
-            echo "::warning::ANDROID_KEYSTORE_* secrets are not configured; release APK will use debug signing."
+            echo "::error::ANDROID_KEYSTORE_* secrets are not configured; cannot sign release APK."
+            exit 1
           fi
 
       - name: Build Release APK

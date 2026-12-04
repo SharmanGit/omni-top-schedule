@@ -209,8 +209,12 @@ const OmniClient = (() => {
         allCookies.forEach(c => {
           if (!c) return;
           const [pair] = c.split(';');
-          const [k, v] = pair.split('=');
-          if (k && v) authCookieMap[k.trim()] = v.trim();
+          const eqIdx = pair.indexOf('=');
+          if (eqIdx > 0) {
+            const k = pair.slice(0, eqIdx).trim();
+            const v = pair.slice(eqIdx + 1).trim();
+            if (k && v) authCookieMap[k] = v;
+          }
         });
         const finalCookieStr = Object.entries(authCookieMap).map(([k, v]) => `${k}=${v}`).join('; ');
 
