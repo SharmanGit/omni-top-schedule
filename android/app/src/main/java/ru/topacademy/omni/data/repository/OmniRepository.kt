@@ -609,16 +609,18 @@ class OmniRepository(private val context: Context) {
         }
         if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Ошибка сохранения темы"))
 
-        val json = org.json.JSONObject(res.getOrThrow())
-        val ok = json.optBoolean("success", false) || json.optBoolean("theme_saved", false)
-        if (!ok) {
-            val msg = json.optString("message", "").ifBlank { "Не удалось сохранить тему" }
-            return Result.failure(Exception(msg))
+        val parsed = MutationResponseParser.parse(
+            rawResponse = res.getOrThrow(),
+            requireExplicitSuccess = true,
+            defaultErrorMessage = "Не удалось сохранить тему"
+        )
+        if (!parsed.isSuccess) {
+            return Result.failure(Exception(parsed.errorMessage ?: "Не удалось сохранить тему"))
         }
 
         // Update in-memory idVizit values returned by Omni TOP so grades can be set immediately
         val visitMap = mutableMapOf<String, Long>()
-        val visitsArr = json.optJSONArray("visits_id")
+        val visitsArr = parsed.json?.optJSONArray("visits_id")
         if (visitsArr != null) {
             for (i in 0 until visitsArr.length()) {
                 val item = visitsArr.optJSONObject(i) ?: continue
@@ -634,6 +636,13 @@ class OmniRepository(private val context: Context) {
         val updatedStudents = journal.students.map { s ->
             val newId = visitMap[s.idStud]
             if (newId != null) s.copy(idVizit = newId) else s
+        }
+        if (updatedStudents.any { it.idVizit <= 0L }) {
+            val reloaded = loadLessonJournal(lesson, groupId = journal.curGroup)
+            if (reloaded.isSuccess) {
+                val fresh = reloaded.getOrThrow()
+                return Result.success(fresh.copy(theme = fresh.theme.ifBlank { trimmedTheme }))
+            }
         }
         return Result.success(journal.copy(theme = trimmedTheme, students = updatedStudents))
     }
@@ -661,13 +670,16 @@ class OmniRepository(private val context: Context) {
         }
         if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Ошибка сохранения посещаемости"))
 
-        val json = org.json.JSONObject(res.getOrThrow())
-        val err = json.optString("error", "").takeIf { it != "null" && it.isNotBlank() }
-        if (err != null) {
-            return Result.failure(Exception(err))
+        val parsed = MutationResponseParser.parse(
+            rawResponse = res.getOrThrow(),
+            requireExplicitSuccess = false,
+            defaultErrorMessage = "Ошибка сохранения посещаемости"
+        )
+        if (!parsed.isSuccess) {
+            return Result.failure(Exception(parsed.errorMessage ?: "Ошибка сохранения посещаемости"))
         }
 
-        val newVizitId = json.optJSONObject("new_id_vizit")
+        val newVizitId = parsed.json?.optJSONObject("new_id_vizit")
             ?.optJSONObject(student.idStud)
             ?.optLong("id_vizit", 0L) ?: 0L
 
@@ -678,6 +690,13 @@ class OmniRepository(private val context: Context) {
                     idVizit = if (newVizitId > 0L) newVizitId else s.idVizit
                 )
             } else s
+        }
+        if (updatedStudents.any { it.idVizit <= 0L }) {
+            val reloaded = loadLessonJournal(lesson, groupId = journal.curGroup)
+            if (reloaded.isSuccess) {
+                val fresh = reloaded.getOrThrow()
+                return Result.success(fresh.copy(theme = fresh.theme.ifBlank { journal.theme }))
+            }
         }
         return Result.success(journal.copy(students = updatedStudents))
     }
@@ -697,7 +716,17 @@ class OmniRepository(private val context: Context) {
             )
         }
         if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Ошибка отметки всех"))
-        return loadLessonJournal(lesson, groupId = journal.curGroup)
+        val parsed = MutationResponseParser.parse(
+            rawResponse = res.getOrThrow(),
+            requireExplicitSuccess = false,
+            defaultErrorMessage = "Ошибка отметки всех"
+        )
+        if (!parsed.isSuccess) {
+            return Result.failure(Exception(parsed.errorMessage ?: "Ошибка отметки всех"))
+        }
+        return loadLessonJournal(lesson, groupId = journal.curGroup).map { fresh ->
+            fresh.copy(theme = fresh.theme.ifBlank { journal.theme })
+        }
     }
 
     suspend fun setStudentMark(
@@ -724,10 +753,13 @@ class OmniRepository(private val context: Context) {
         }
         if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Ошибка выставления оценки"))
 
-        val json = org.json.JSONObject(res.getOrThrow())
-        if (!json.optBoolean("success", true)) {
-            val msg = json.optString("message", "").ifBlank { "Не удалось сохранить оценку" }
-            return Result.failure(Exception(msg))
+        val parsed = MutationResponseParser.parse(
+            rawResponse = res.getOrThrow(),
+            requireExplicitSuccess = false,
+            defaultErrorMessage = "Не удалось сохранить оценку"
+        )
+        if (!parsed.isSuccess) {
+            return Result.failure(Exception(parsed.errorMessage ?: "Не удалось сохранить оценку"))
         }
 
         val normalized = if (mark == "-") "" else mark
@@ -737,5 +769,141 @@ class OmniRepository(private val context: Context) {
             } else s
         }
         return Result.success(journal.copy(students = updatedStudents))
+    }
+}
+
+internal data class MutationResponse(
+    val isSuccess: Boolean,
+    val errorMessage: String? = null,
+    val json: org.json.JSONObject? = null
+)
+
+internal object MutationResponseParser {
+
+    fun parse(
+        rawResponse: String,
+        requireExplicitSuccess: Boolean,
+        defaultErrorMessage: String
+    ): MutationResponse {
+        val trimmed = rawResponse.trim().trimStart('\uFEFF').trim()
+        if (trimmed.isEmpty() || trimmed == "true" || trimmed == "1" || trimmed == "[]") {
+            return MutationResponse(isSuccess = true)
+        }
+        if (trimmed == "false" || trimmed == "0") {
+            return MutationResponse(isSuccess = false, errorMessage = defaultErrorMessage)
+        }
+        if (!trimmed.startsWith("{")) {
+            return MutationResponse(isSuccess = false, errorMessage = defaultErrorMessage)
+        }
+
+        val json = try {
+            val tokener = org.json.JSONTokener(trimmed)
+            val value = tokener.nextValue()
+            if (value is org.json.JSONObject && tokener.nextClean() == '\u0000') {
+                value
+            } else {
+                return MutationResponse(isSuccess = false, errorMessage = defaultErrorMessage)
+            }
+        } catch (_: Exception) {
+            return MutationResponse(isSuccess = false, errorMessage = defaultErrorMessage)
+        }
+
+        val errorMsg = extractError(json, defaultErrorMessage)
+        if (errorMsg != null) {
+            return MutationResponse(isSuccess = false, errorMessage = errorMsg, json = json)
+        }
+
+        val successFlag = optBooleanOrInt(json, "success")
+        val themeSavedFlag = optBooleanOrInt(json, "theme_saved")
+
+        val isOk = if (requireExplicitSuccess) {
+            successFlag != false && (successFlag == true || themeSavedFlag == true)
+        } else {
+            successFlag != false
+        }
+
+        if (!isOk) {
+            val msg = extractMessage(json) ?: defaultErrorMessage
+            return MutationResponse(isSuccess = false, errorMessage = msg, json = json)
+        }
+
+        return MutationResponse(isSuccess = true, json = json)
+    }
+
+    private fun optBooleanOrInt(json: org.json.JSONObject, key: String): Boolean? {
+        if (!json.has(key) || json.isNull(key)) return null
+        return when (val v = json.opt(key)) {
+            is Boolean -> v
+            is Number -> v.toInt() != 0
+            is String -> when (v.trim().lowercase()) {
+                "true", "1" -> true
+                "false", "0" -> false
+                else -> null
+            }
+            else -> null
+        }
+    }
+
+    private fun extractMessage(json: org.json.JSONObject): String? {
+        if (!json.has("message") || json.isNull("message")) return null
+        val msg = json.optString("message", "").trim()
+        return msg.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+    }
+
+    private fun extractError(json: org.json.JSONObject, defaultErrorMessage: String): String? {
+        if (!json.has("error") || json.isNull("error")) return null
+        val raw = json.opt("error") ?: return null
+        return when (raw) {
+            is Boolean -> if (raw) extractMessage(json) ?: defaultErrorMessage else null
+            is Number -> if (raw.toInt() != 0) extractMessage(json) ?: defaultErrorMessage else null
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true) ||
+                    trimmed.equals("false", ignoreCase = true) || trimmed == "0"
+                ) {
+                    null
+                } else {
+                    trimmed
+                }
+            }
+            is org.json.JSONArray -> {
+                if (raw.length() == 0) {
+                    null
+                } else {
+                    raw.optString(0, "").trim()
+                        .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                        ?: extractMessage(json) ?: defaultErrorMessage
+                }
+            }
+            is org.json.JSONObject -> {
+                if (raw.length() == 0) {
+                    null
+                } else {
+                    var found: String? = null
+                    val keys = raw.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        when (val v = raw.opt(k)) {
+                            is org.json.JSONArray -> {
+                                val first = v.optString(0, "").trim()
+                                if (first.isNotEmpty() && !first.equals("null", ignoreCase = true)) {
+                                    found = first
+                                    break
+                                }
+                            }
+                            is String -> {
+                                val s = v.trim()
+                                if (s.isNotEmpty() && !s.equals("null", ignoreCase = true)) {
+                                    found = s
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    found ?: extractMessage(json) ?: defaultErrorMessage
+                }
+            }
+            else -> null
+        }
     }
 }

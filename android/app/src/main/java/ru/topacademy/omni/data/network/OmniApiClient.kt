@@ -7,7 +7,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import org.jsoup.Jsoup
 import java.util.concurrent.TimeUnit
 
@@ -38,9 +40,11 @@ class OmniApiClient {
                 .get()
                 .build()
 
-            val initResponse = client.newCall(initRequest).execute()
-            val initHtml = initResponse.body?.string() ?: ""
-            val initCookies = extractCookieHeaders(initResponse)
+            val (initHtml, initCookies) = client.newCall(initRequest).execute().use { initResponse ->
+                val html = initResponse.body?.string() ?: ""
+                val cookies = extractCookieHeaders(initResponse)
+                html to cookies
+            }
 
             val csrfDoc = Jsoup.parse(initHtml)
             val csrfToken = csrfDoc.select("meta[name=csrf-token]").attr("content")
@@ -70,9 +74,14 @@ class OmniApiClient {
                 .post(loginPayload.toString().toRequestBody(jsonMediaType))
                 .build()
 
-            val loginResponse = client.newCall(loginRequest).execute()
-            val loginBody = loginResponse.body?.string() ?: ""
-            val loginCookies = extractCookieHeaders(loginResponse)
+            val (loginCode, loginSuccessful, loginBody, loginCookies) = client.newCall(loginRequest).execute().use { loginResponse ->
+                LoginHttpResult(
+                    code = loginResponse.code,
+                    isSuccessful = loginResponse.isSuccessful,
+                    body = loginResponse.body?.string() ?: "",
+                    cookies = extractCookieHeaders(loginResponse)
+                )
+            }
 
             val allCookies = (initCookies + loginCookies)
             val mergedCookieMap = mutableMapOf<String, String>()
@@ -85,19 +94,14 @@ class OmniApiClient {
             }
             val baseCookieStr = mergedCookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
 
-            val loginJson = JSONObject(loginBody)
-            val isSuccess = loginJson.optBoolean("success", false)
+            val loginJson = parseLoginResponseJson(loginSuccessful, loginCode, loginBody)
+                .getOrElse { return@withContext Result.failure(it) }
+            val isSuccess = loginJson.opt("success").let {
+                it == true || (it is Number && it.toInt() != 0) || it == "1" || it == "true"
+            }
 
             if (!isSuccess) {
-                val errorMsg = when {
-                    loginJson.has("error") -> {
-                        val errObj = loginJson.optJSONObject("error")
-                        errObj?.optJSONArray("password")?.optString(0)
-                            ?: errObj?.optJSONArray("username")?.optString(0)
-                            ?: loginJson.optString("error", "Ошибка авторизации")
-                    }
-                    else -> "Неверный логин или пароль"
-                }
+                val errorMsg = extractLoginErrorMessage(loginJson)
                 return@withContext Result.failure(Exception(errorMsg))
             }
 
@@ -263,16 +267,18 @@ class OmniApiClient {
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
 
-            val resp = client.newCall(req).execute()
-            val body = resp.body?.string() ?: "{}"
-            checkSessionValid(resp.code, body)
-            if (!resp.isSuccessful) {
-                return@withContext Result.failure(Exception("HTTP ${resp.code}"))
+            client.newCall(req).execute().use { resp ->
+                val rawBody = resp.body?.string() ?: ""
+                checkSessionValid(resp.code, rawBody)
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception("HTTP ${resp.code}"))
+                }
+                val body = normalizeJsonBody(rawBody)
+                if (!isValidReadJsonPayload(body)) {
+                    return@withContext Result.failure(Exception("Некорректный ответ сервера (не JSON)"))
+                }
+                Result.success(body)
             }
-            if (!body.trimStart().startsWith("{")) {
-                return@withContext Result.failure(Exception("Некорректный ответ сервера (не JSON)"))
-            }
-            Result.success(body)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -293,16 +299,18 @@ class OmniApiClient {
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
 
-            val resp = client.newCall(req).execute()
-            val body = resp.body?.string() ?: "{}"
-            checkSessionValid(resp.code, body)
-            if (!resp.isSuccessful) {
-                return@withContext Result.failure(Exception("HTTP ${resp.code}"))
+            client.newCall(req).execute().use { resp ->
+                val rawBody = resp.body?.string() ?: ""
+                checkSessionValid(resp.code, rawBody)
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception("HTTP ${resp.code}"))
+                }
+                val body = normalizeJsonBody(rawBody)
+                if (!isValidReadJsonPayload(body)) {
+                    return@withContext Result.failure(Exception("Некорректный ответ сервера (не JSON)"))
+                }
+                Result.success(body)
             }
-            if (!body.trimStart().startsWith("{")) {
-                return@withContext Result.failure(Exception("Некорректный ответ сервера (не JSON)"))
-            }
-            Result.success(body)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -337,16 +345,18 @@ class OmniApiClient {
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
 
-            val resp = client.newCall(req).execute()
-            val body = resp.body?.string() ?: "{}"
-            checkSessionValid(resp.code, body)
-            if (!resp.isSuccessful) {
-                return@withContext Result.failure(Exception("HTTP ${resp.code}"))
+            client.newCall(req).execute().use { resp ->
+                val rawBody = resp.body?.string() ?: ""
+                checkSessionValid(resp.code, rawBody)
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(Exception("HTTP ${resp.code}"))
+                }
+                val body = normalizeJsonBody(rawBody)
+                if (!isValidReadJsonPayload(body)) {
+                    return@withContext Result.failure(Exception("Некорректный ответ сервера (не JSON)"))
+                }
+                Result.success(body)
             }
-            if (!body.trimStart().startsWith("{")) {
-                return@withContext Result.failure(Exception("Некорректный ответ сервера (не JSON)"))
-            }
-            Result.success(body)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -373,12 +383,13 @@ class OmniApiClient {
                 .build()
 
             client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string() ?: "{}"
-                checkSessionValid(resp.code, body)
+                val rawBody = resp.body?.string() ?: ""
+                checkSessionValid(resp.code, rawBody)
                 if (!resp.isSuccessful) {
                     return Result.failure(Exception("HTTP ${resp.code}"))
                 }
-                if (!body.trimStart().startsWith("{")) {
+                val body = normalizeJsonBody(rawBody)
+                if (resp.code != 204 && !isValidMutationJsonPayload(body)) {
                     return Result.failure(Exception("Некорректный ответ сервера (не JSON)"))
                 }
                 Result.success(body)
@@ -510,11 +521,11 @@ class OmniApiClient {
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(Exception("HTTP ${resp.code}"))
                 }
-                val trimmed = body.trim()
+                val trimmed = normalizeJsonBody(body)
                 if (!trimmed.startsWith("[")) {
                     return@withContext Result.success(emptyList())
                 }
-                val arr = org.json.JSONArray(trimmed)
+                val arr = JSONArray(trimmed)
                 val marks = mutableListOf<String>()
                 for (i in 0 until arr.length()) {
                     val v = arr.optString(i, "").trim()
@@ -533,7 +544,7 @@ class OmniApiClient {
         if (code in listOf(302, 401, 403)) {
             throw SessionExpiredException("HTTP $code: Сессия истекла")
         }
-        val trimmed = body.trim()
+        val trimmed = normalizeJsonBody(body)
         if (trimmed.startsWith("<!DOCTYPE", ignoreCase = true) || trimmed.startsWith("<html", ignoreCase = true) || trimmed.contains("login/index")) {
             throw SessionExpiredException("Получена страница входа: сессия истекла")
         }
@@ -543,10 +554,105 @@ class OmniApiClient {
         return response.headers("Set-Cookie").ifEmpty { response.headers("set-cookie") }
     }
 
+    private data class LoginHttpResult(
+        val code: Int,
+        val isSuccessful: Boolean,
+        val body: String,
+        val cookies: List<String>
+    )
+
     class SessionExpiredException(message: String = "Сессия истекла") : Exception(message)
 
     companion object {
         private const val BASE_URL = "https://omni.top-academy.ru"
         private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+        internal fun normalizeJsonBody(body: String): String {
+            return body.trim().trimStart('\uFEFF').trim()
+        }
+
+        internal fun isValidReadJsonPayload(body: String): Boolean {
+            val trimmed = normalizeJsonBody(body)
+            if (trimmed.isEmpty()) return false
+            return try {
+                when {
+                    trimmed.startsWith("{") -> {
+                        val tokener = JSONTokener(trimmed)
+                        val value = tokener.nextValue()
+                        value is JSONObject && tokener.nextClean() == '\u0000'
+                    }
+                    trimmed.startsWith("[") -> {
+                        val tokener = JSONTokener(trimmed)
+                        val value = tokener.nextValue()
+                        value is JSONArray && tokener.nextClean() == '\u0000'
+                    }
+                    else -> false
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        internal fun isValidMutationJsonPayload(body: String): Boolean {
+            val trimmed = normalizeJsonBody(body)
+            if (trimmed.isEmpty()) return true
+            if (trimmed == "true" || trimmed == "false" || trimmed == "1" || trimmed == "0") {
+                return true
+            }
+            return isValidReadJsonPayload(trimmed)
+        }
+
+        internal fun parseLoginResponseJson(
+            isSuccessful: Boolean,
+            code: Int,
+            body: String
+        ): Result<JSONObject> {
+            if (!isSuccessful) {
+                return Result.failure(Exception("Ошибка сервера (HTTP $code)"))
+            }
+            val normalized = normalizeJsonBody(body)
+            if (!normalized.startsWith("{")) {
+                return Result.failure(Exception("Некорректный ответ сервера при входе"))
+            }
+            return try {
+                val tokener = JSONTokener(normalized)
+                val value = tokener.nextValue()
+                if (value is JSONObject && tokener.nextClean() == '\u0000') {
+                    Result.success(value)
+                } else {
+                    Result.failure(Exception("Некорректный ответ сервера при входе"))
+                }
+            } catch (_: Exception) {
+                Result.failure(Exception("Некорректный ответ сервера при входе"))
+            }
+        }
+
+        internal fun extractLoginErrorMessage(loginJson: JSONObject): String {
+            if (loginJson.has("error") && !loginJson.isNull("error")) {
+                val rawError = loginJson.opt("error")
+                when (rawError) {
+                    is JSONObject -> {
+                        val fieldMsg = rawError.optJSONArray("password")?.optString(0)?.takeIf { it.isNotBlank() }
+                            ?: rawError.optJSONArray("username")?.optString(0)?.takeIf { it.isNotBlank() }
+                        if (fieldMsg != null) return fieldMsg
+                    }
+                    is String -> {
+                        val s = rawError.trim()
+                        if (s.isNotEmpty() && !s.equals("null", ignoreCase = true) &&
+                            !s.equals("false", ignoreCase = true) && s != "0"
+                        ) {
+                            return s
+                        }
+                    }
+                }
+            }
+            if (loginJson.has("message") && !loginJson.isNull("message")) {
+                val msg = loginJson.optString("message", "").trim()
+                if (msg.isNotEmpty() && !msg.equals("null", ignoreCase = true)) {
+                    return msg
+                }
+            }
+            return "Неверный логин или пароль"
+        }
     }
 }
