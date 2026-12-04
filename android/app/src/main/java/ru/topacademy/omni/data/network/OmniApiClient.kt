@@ -152,8 +152,9 @@ class OmniApiClient {
                 .get()
                 .build()
 
-            val resp = client.newCall(req).execute()
-            val html = resp.body?.string() ?: ""
+            val html = client.newCall(req).execute().use { resp ->
+                resp.body?.string() ?: ""
+            }
             val doc = Jsoup.parse(html)
 
             // Extract teacher name dynamically from profile/header elements or scripts
@@ -217,26 +218,27 @@ class OmniApiClient {
                 .get()
                 .build()
 
-            val resp = noRedirectClient.newCall(req).execute()
-            val code = resp.code
-            val location = resp.header("Location") ?: ""
-            if (code in listOf(302, 301) && location.contains("login/index")) {
-                throw SessionExpiredException("HTTP $code: Перенаправление на страницу входа")
-            }
+            val newCookieStr = noRedirectClient.newCall(req).execute().use { resp ->
+                val code = resp.code
+                val location = resp.header("Location") ?: ""
+                if (code in listOf(302, 301) && location.contains("login/index")) {
+                    throw SessionExpiredException("HTTP $code: Перенаправление на страницу входа")
+                }
 
-            val setCookies = extractCookieHeaders(resp)
-            val cookieMap = mutableMapOf<String, String>()
+                val setCookies = extractCookieHeaders(resp)
+                val cookieMap = mutableMapOf<String, String>()
 
-            for (c in baseCookieStr.split(";")) {
-                val idx = c.indexOf('=')
-                if (idx != -1) cookieMap[c.substring(0, idx).trim()] = c.substring(idx + 1).trim()
+                for (c in baseCookieStr.split(";")) {
+                    val idx = c.indexOf('=')
+                    if (idx != -1) cookieMap[c.substring(0, idx).trim()] = c.substring(idx + 1).trim()
+                }
+                for (sc in setCookies) {
+                    val pair = sc.substringBefore(";")
+                    val idx = pair.indexOf('=')
+                    if (idx != -1) cookieMap[pair.substring(0, idx).trim()] = pair.substring(idx + 1).trim()
+                }
+                cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
             }
-            for (sc in setCookies) {
-                val pair = sc.substringBefore(";")
-                val idx = pair.indexOf('=')
-                if (idx != -1) cookieMap[pair.substring(0, idx).trim()] = pair.substring(idx + 1).trim()
-            }
-            val newCookieStr = cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
             Result.success(newCookieStr)
         } catch (e: Exception) {
             Result.failure(e)

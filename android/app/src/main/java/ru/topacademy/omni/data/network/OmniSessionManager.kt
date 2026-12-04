@@ -50,6 +50,11 @@ class OmniSessionManager(context: Context) {
     }
 
     fun saveSession(session: UserSession) {
+        memorySession = session
+        if (!isEncryptedStorage) {
+            prefs.edit().remove(KEY_SESSION_JSON).apply()
+            return
+        }
         prefs.edit()
             .putString(KEY_SESSION_JSON, gson.toJson(session))
             .apply()
@@ -78,15 +83,19 @@ class OmniSessionManager(context: Context) {
     }
 
     fun getSession(): UserSession? {
-        val json = prefs.getString(KEY_SESSION_JSON, null) ?: return null
+        if (!isEncryptedStorage) {
+            return memorySession
+        }
+        val json = prefs.getString(KEY_SESSION_JSON, null) ?: return memorySession
         return try {
-            gson.fromJson(json, UserSession::class.java)
+            gson.fromJson(json, UserSession::class.java)?.also { memorySession = it }
         } catch (_: Exception) {
             null
         }
     }
 
     fun clearSession() {
+        memorySession = null
         prefs.edit().clear().apply()
     }
 
@@ -96,5 +105,8 @@ class OmniSessionManager(context: Context) {
         private const val KEY_SESSION_JSON = "key_user_session_json"
         private const val KEY_USER = "key_saved_username"
         private const val KEY_PASS = "key_saved_password"
+
+        @Volatile
+        private var memorySession: UserSession? = null
     }
 }

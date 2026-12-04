@@ -54,15 +54,18 @@ fun LessonCard(
 
     val colorScheme = androidx.compose.material3.MaterialTheme.colorScheme
 
-        val cardBorder = when (status) {
+    val cardBorder = when (status) {
         LessonStatus.LIVE_ACTIVE -> ActiveGreen
         LessonStatus.NEXT_UPCOMING -> if (isDark) AmberPrimary else BlueAccent
+        LessonStatus.PAST_UNMARKED -> Color(0xFFF59E0B).copy(alpha = 0.55f)
+        LessonStatus.PAST_MARKED -> ActiveGreen.copy(alpha = 0.4f)
         else -> colorScheme.outline
     }
 
     val cardBg = when (status) {
         LessonStatus.LIVE_ACTIVE -> if (isDark) Color(0xFF0F261F) else Color(0xFFF0FDF4)
         LessonStatus.NEXT_UPCOMING -> if (isDark) Color(0xFF221A0F) else Color(0xFFEFF6FF)
+        LessonStatus.PAST_UNMARKED -> if (isDark) Color(0xFF241B0E) else Color(0xFFFFFBEB)
         else -> colorScheme.surface
     }
 
@@ -122,6 +125,32 @@ fun LessonCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(tagBg)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                LessonStatus.PAST_MARKED -> {
+                    Text(
+                        text = "ОТМЕЧЕНА",
+                        color = ActiveGreen,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(ActiveGreenBg)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                LessonStatus.PAST_UNMARKED -> {
+                    val warnBg = if (isDark) Color(0xFF3A240B) else Color(0xFFFEF3C7)
+                    val warnText = if (isDark) AmberLight else Color(0xFFB45309)
+                    Text(
+                        text = "НЕ ОТМЕЧЕНА",
+                        color = warnText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(warnBg)
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }

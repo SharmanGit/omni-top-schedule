@@ -108,6 +108,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var observeTasksJob: Job? = null
     private var observeScheduleJob: Job? = null
     private var syncWeekJob: Job? = null
+    private var syncTasksJob: Job? = null
+    private var syncDayAttendanceJob: Job? = null
+    private var openLessonDetailsJob: Job? = null
 
     private fun observeData() {
         observeProfileJob?.cancel()
@@ -172,8 +175,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectDay(dayOfWeek: Int) {
         _uiState.update { it.copy(selectedDayOfWeek = dayOfWeek) }
-        viewModelScope.launch {
-            repository.syncAttendanceForDay(dayOfWeek, _uiState.value.selectedWeekOffset)
+        syncDayAttendanceJob?.cancel()
+        val weekOffset = _uiState.value.selectedWeekOffset
+        syncDayAttendanceJob = viewModelScope.launch {
+            repository.syncAttendanceForDay(dayOfWeek, weekOffset)
         }
     }
 
@@ -288,6 +293,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openLessonDetails(lesson: Lesson) {
+        openLessonDetailsJob?.cancel()
         _uiState.update {
             it.copy(
                 selectedLessonDetails = lesson,
@@ -296,13 +302,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 journalError = null
             )
         }
-        viewModelScope.launch {
-            val isMarked = repository.checkLessonAttendance(lesson)
+        openLessonDetailsJob = viewModelScope.launch {
             val journalRes = repository.loadLessonJournal(lesson)
             val current = _uiState.value.selectedLessonDetails
             if (current?.id == lesson.id) {
                 val journal = journalRes.getOrNull()
-                val markedNow = isMarked || (journal?.theme?.isNotBlank() == true)
+                val markedNow = current.isAttendanceMarked || (journal?.theme?.isNotBlank() == true)
                 _uiState.update {
                     it.copy(
                         selectedLessonDetails = current.copy(isAttendanceMarked = markedNow),
@@ -438,6 +443,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeLessonDetails() {
+        openLessonDetailsJob?.cancel()
         // Immediately wipe in-memory student journal data on close
         _uiState.update {
             it.copy(
@@ -490,7 +496,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             observeTasksJob?.cancel()
             observeScheduleJob?.cancel()
             syncWeekJob?.cancel()
-            _uiState.update { MainUiState(isLoggedIn = false, isDarkTheme = _uiState.value.isDarkTheme) }
+            syncTasksJob?.cancel()
+            syncDayAttendanceJob?.cancel()
+            openLessonDetailsJob?.cancel()
+            _uiState.update {
+                MainUiState(
+                    isLoggedIn = false,
+                    isDarkTheme = _uiState.value.isDarkTheme,
+                    availableUpdate = _uiState.value.availableUpdate,
+                    reviewReminderEnabled = _uiState.value.reviewReminderEnabled
+                )
+            }
         }
     }
 
@@ -498,9 +514,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentWeek = _uiState.value.selectedWeekOffset
         syncWeek(currentWeek)
         syncTasks()
-        viewModelScope.launch {
-            repository.syncAttendanceForPastWeekLessons(currentWeek)
-        }
     }
 
     private fun syncWeek(weekOffset: Int) {
@@ -517,7 +530,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun syncTasks() {
-        viewModelScope.launch {
+        syncTasksJob?.cancel()
+        syncTasksJob = viewModelScope.launch {
             repository.syncTasks()
         }
     }

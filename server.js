@@ -36,7 +36,7 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc:  ["'self'"],
+      scriptSrc:  ["'self'", "https://www.gstatic.com"],
       styleSrc:   ["'self'", "'unsafe-inline'"],
       imgSrc:     ["'self'", "data:", "https://omni.top-academy.ru"],
       connectSrc: ["'self'"],
@@ -208,26 +208,6 @@ async function fetchLiveOmniSchedule(session, weekOffset = 0) {
       }
     } catch (err) {
       console.warn(`[LIVE OMNI] Failed to fetch schedule for ${b.cityName}:`, err.message);
-    }
-  }
-
-  // Ensure all known branches are represented (augment any branch missing or returned empty)
-  if (fs.existsSync(ALL_BRANCHES_FILE)) {
-    try {
-      const snap = JSON.parse(fs.readFileSync(ALL_BRANCHES_FILE, 'utf8'));
-      if (Array.isArray(snap.branches)) {
-        for (const snapBranch of snap.branches) {
-          const existing = branchPayloads.find(b => String(b.cityId) === String(snapBranch.cityId));
-          const count = existing ? Object.values(existing.data?.body || {}).reduce((acc, l) => acc + Object.keys(l).length, 0) : 0;
-          if (!existing) {
-            branchPayloads.push(snapBranch);
-          } else if (count === 0 && snapBranch.data?.body && Object.keys(snapBranch.data.body).length > 0) {
-            existing.data = snapBranch.data;
-          }
-        }
-      }
-    } catch (e) {
-      console.warn('[LIVE OMNI] Branch augmentation error:', e.message);
     }
   }
 
@@ -629,8 +609,12 @@ async function authenticateOmniUser(username, password, cityId = null) {
       const authCookieMap = {};
       allCookies.forEach(c => {
         const [pair] = c.split(';');
-        const [k, v] = pair.split('=');
-        if (k && v) authCookieMap[k.trim()] = v.trim();
+        const eqIdx = pair.indexOf('=');
+        if (eqIdx > 0) {
+          const k = pair.slice(0, eqIdx).trim();
+          const v = pair.slice(eqIdx + 1).trim();
+          if (k && v) authCookieMap[k] = v;
+        }
       });
       const finalCookieStr = Object.entries(authCookieMap).map(([k, v]) => `${k}=${v}`).join('; ');
 

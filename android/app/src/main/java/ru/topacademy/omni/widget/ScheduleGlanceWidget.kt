@@ -175,21 +175,6 @@ class ScheduleGlanceWidget : GlanceAppWidget() {
             }
         }
     }
-
-    private fun isLessonActive(lesson: Lesson, nowTime: LocalTime): Boolean {
-        val start = parseTime(lesson.startTime) ?: return false
-        val end = parseTime(lesson.endTime) ?: return false
-        return !nowTime.isBefore(start) && !nowTime.isAfter(end)
-    }
-
-    private fun parseTime(timeStr: String): LocalTime? {
-        return try {
-            val parts = timeStr.trim().split(":")
-            if (parts.size >= 2) LocalTime.of(parts[0].toInt(), parts[1].toInt()) else null
-        } catch (_: Exception) {
-            null
-        }
-    }
 }
 
 @androidx.compose.runtime.Composable
@@ -216,9 +201,6 @@ private fun TimelineLessonItem(
 
     // Dynamic branch pill
     val branchLabel = lesson.branchName
-        .replace("Барнаул", "")
-        .trim()
-        .ifEmpty { lesson.branchName }
 
     val rawBranchColor = try {
         Color(android.graphics.Color.parseColor(lesson.branchColor))

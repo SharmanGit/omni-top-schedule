@@ -103,7 +103,7 @@ object ReviewReminderHelper {
 
         val text = "До сдачи отзывов осталось 3 дня или менее (ожидают: $urgentCount)."
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Напоминание об отзывах Omni TOP")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
