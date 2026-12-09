@@ -22,13 +22,17 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import ru.topacademy.omni.data.parser.OmniScheduleParser
 import ru.topacademy.omni.domain.model.LessonStatus
 import ru.topacademy.omni.domain.util.LessonStateCalculator
@@ -40,12 +44,27 @@ import ru.topacademy.omni.ui.components.DayRibbon
 import ru.topacademy.omni.ui.components.HeaderBar
 import ru.topacademy.omni.ui.components.LessonCard
 import ru.topacademy.omni.ui.components.WeekNavBar
+import java.time.Instant
 
 @Composable
 fun MainScreen(
     viewModel: MainViewModel,
     uiState: MainUiState
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val nowInstant = Instant.ofEpochMilli(uiState.nowMillis)
     val selectedDaySchedule = uiState.weekSchedule.days.find { it.dayOfWeek == uiState.selectedDayOfWeek }
     val rawLessons = selectedDaySchedule?.lessons ?: emptyList()
     val filteredLessons = if (uiState.selectedBranchIds.isEmpty()) {
@@ -203,7 +222,7 @@ fun MainScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredLessons, key = { it.id }) { lesson ->
-                        val status = LessonStateCalculator.determineStatus(lesson, filteredLessons)
+                        val status = LessonStateCalculator.determineStatus(lesson, filteredLessons, nowInstant)
                         LessonCard(
                             lesson = lesson,
                             status = status,
@@ -237,7 +256,7 @@ fun MainScreen(
 
     // Lesson Details Sheet
     uiState.selectedLessonDetails?.let { lesson ->
-        val status = LessonStateCalculator.determineStatus(lesson, filteredLessons)
+        val status = LessonStateCalculator.determineStatus(lesson, filteredLessons, nowInstant)
         LessonDetailSheet(
             lesson = lesson,
             status = status,
@@ -270,6 +289,8 @@ fun MainScreen(
             onSyncCalendarNow = { viewModel.syncCalendarNow() },
             reviewReminderEnabled = uiState.reviewReminderEnabled,
             onToggleReviewReminder = { enabled -> viewModel.setReviewReminderEnabled(enabled) },
+            lessonReminderEnabled = uiState.lessonReminderEnabled,
+            onToggleLessonReminder = { enabled -> viewModel.setLessonReminderEnabled(enabled) },
             onThemeChange = { isDark -> viewModel.setTheme(isDark) },
             onLogout = {
                 viewModel.closeProfileModal()

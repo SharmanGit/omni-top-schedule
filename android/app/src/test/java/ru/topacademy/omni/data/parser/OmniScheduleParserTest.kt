@@ -1,6 +1,9 @@
 package ru.topacademy.omni.data.parser
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.topacademy.omni.domain.model.Branch
 
@@ -49,5 +52,21 @@ class OmniScheduleParserTest {
         assertEquals("11:20", lessons[0].endTime)
         assertEquals("Ярославль", lessons[0].branchName)
         assertEquals(3, lessons[0].dayOfWeek)
+    }
+
+    @Test
+    fun `parseHomeworkIssuedStatus detects explicit true false and returns null when absent`() {
+        assertTrue(OmniScheduleParser.parseHomeworkIssuedStatus("""{"issue_homework":true}""") == true)
+        assertTrue(OmniScheduleParser.parseHomeworkIssuedStatus("""{"vizit_info":{"issue_homework":1}}""") == true)
+        assertTrue(OmniScheduleParser.parseHomeworkIssuedStatus("""{"students":[{"id_homework":42}]}""") == true)
+        assertTrue(OmniScheduleParser.parseHomeworkIssuedStatus("""{"homework":{"id":7}}""") == true)
+
+        assertFalse(OmniScheduleParser.parseHomeworkIssuedStatus("""{"issue_homework":false}""") == true)
+        assertEquals(false, OmniScheduleParser.parseHomeworkIssuedStatus("""{"issue_homework":false}"""))
+        assertEquals(false, OmniScheduleParser.parseHomeworkIssuedStatus("""{"vizit_info":{"issue_homework":0}}"""))
+        assertEquals(false, OmniScheduleParser.parseHomeworkIssuedStatus("""{"id_dz":"0"}"""))
+
+        assertNull(OmniScheduleParser.parseHomeworkIssuedStatus("""{"students":[{"id_stud":"1","theme":"Kotlin"}]}"""))
+        assertNull(OmniScheduleParser.parseHomeworkIssuedStatus("""not-json"""))
     }
 }

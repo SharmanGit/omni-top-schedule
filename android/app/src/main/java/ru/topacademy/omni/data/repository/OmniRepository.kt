@@ -165,6 +165,10 @@ class OmniRepository(private val context: Context) {
             calendarSyncManager.onLogout()
         } catch (_: Exception) {}
         try {
+            ru.topacademy.omni.worker.LessonReminderScheduler.cancelAll(context)
+            ru.topacademy.omni.domain.util.LessonReminderHelper.clearState(context)
+        } catch (_: Exception) {}
+        try {
             ru.topacademy.omni.widget.ScheduleGlanceWidget().updateAll(context)
         } catch (_: Exception) {}
     }
@@ -305,6 +309,12 @@ class OmniRepository(private val context: Context) {
             syncAttendanceForPastWeekLessons(weekOffset)
         }
 
+        if (weekOffset in 0..1) {
+            try {
+                ru.topacademy.omni.worker.LessonReminderScheduler.scheduleFromDb(context)
+            } catch (_: Exception) {}
+        }
+
         return Result.success(Unit)
     }
 
@@ -434,6 +444,44 @@ class OmniRepository(private val context: Context) {
             RepoLog.w("OmniRepo", "fetchPresents failed for ${lesson.id}: ${res.exceptionOrNull()?.message}")
         }
         return lesson.isAttendanceMarked
+    }
+
+    data class LessonReminderCheck(
+        val isAttendanceMarked: Boolean,
+        val isHomeworkIssued: Boolean?
+    )
+
+    suspend fun checkLessonStatusForReminder(lesson: Lesson): Result<LessonReminderCheck> {
+        val res = withCitySessionRetry(lesson.branchId) { activeSession ->
+            apiClient.fetchPresents(
+                cookieStr = activeSession.cookieStr,
+                idLocalHash = activeSession.idLocalHash,
+                lenta = lesson.lentaNum,
+                group = lesson.group,
+                date = lesson.date
+            )
+        }
+        if (res.isFailure) {
+            return Result.failure(res.exceptionOrNull() ?: Exception("Не удалось проверить статус пары"))
+        }
+        val raw = res.getOrThrow()
+        val parsedAttendance = OmniScheduleParser.parseAttendanceStatus(raw)
+        if (parsedAttendance != null) {
+            db.lessonDao().updateAttendanceStatus(lesson.id, parsedAttendance)
+        }
+        val parsedHomework = OmniScheduleParser.parseHomeworkIssuedStatus(raw)
+        return Result.success(
+            LessonReminderCheck(
+                isAttendanceMarked = parsedAttendance ?: lesson.isAttendanceMarked,
+                isHomeworkIssued = parsedHomework
+            )
+        )
+    }
+
+    suspend fun updateWidgets() {
+        try {
+            ru.topacademy.omni.widget.ScheduleGlanceWidget().updateAll(context)
+        } catch (_: Exception) {}
     }
 
     suspend fun syncAttendanceForDay(dayOfWeek: Int, weekOffset: Int) {

@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import ru.topacademy.omni.data.calendar.DeviceCalendar
 import ru.topacademy.omni.data.parser.OmniScheduleParser
@@ -22,7 +24,12 @@ import ru.topacademy.omni.domain.model.TeacherProfile
 import ru.topacademy.omni.domain.model.WeekSchedule
 import ru.topacademy.omni.domain.util.AppUpdateChecker
 import ru.topacademy.omni.domain.util.AppUpdateInfo
+import ru.topacademy.omni.domain.util.LessonBoundaryCalculator
+import ru.topacademy.omni.domain.util.LessonReminderHelper
 import ru.topacademy.omni.domain.util.ReviewReminderHelper
+import ru.topacademy.omni.worker.LessonReminderScheduler
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 
 data class MainUiState(
@@ -54,7 +61,9 @@ data class MainUiState(
     val isCalendarSyncing: Boolean = false,
     val calendarError: String? = null,
     val availableUpdate: AppUpdateInfo? = null,
-    val reviewReminderEnabled: Boolean = true
+    val reviewReminderEnabled: Boolean = true,
+    val lessonReminderEnabled: Boolean = true,
+    val nowMillis: Long = System.currentTimeMillis()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -67,7 +76,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isLoggedIn = repository.isLoggedIn(),
             isDarkTheme = themePrefs.getBoolean("key_is_dark", true),
             selectedDayOfWeek = LocalDate.now().dayOfWeek.value,
-            reviewReminderEnabled = ReviewReminderHelper.isEnabled(application)
+            reviewReminderEnabled = ReviewReminderHelper.isEnabled(application),
+            lessonReminderEnabled = LessonReminderHelper.isEnabled(application)
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -76,6 +86,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         observeData()
         checkForAppUpdateSilently()
         if (repository.isLoggedIn()) {
+            viewModelScope.launch {
+                try {
+                    LessonReminderScheduler.scheduleFromDb(getApplication())
+                } catch (_: Exception) {}
+            }
             refresh()
         }
     }
@@ -103,6 +118,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setLessonReminderEnabled(enabled: Boolean) {
+        LessonReminderHelper.setEnabled(getApplication(), enabled)
+        _uiState.update { it.copy(lessonReminderEnabled = enabled) }
+        viewModelScope.launch {
+            LessonReminderScheduler.scheduleFromDb(getApplication())
+        }
+    }
+
+    fun onAppResumed() {
+        val prevNow = Instant.ofEpochMilli(_uiState.value.nowMillis)
+        val now = Instant.now()
+        _uiState.update { it.copy(nowMillis = now.toEpochMilli()) }
+        if (repository.isLoggedIn() && _uiState.value.selectedWeekOffset == 0) {
+            val allLessons = _uiState.value.weekSchedule.days.flatMap { it.lessons }
+            if (LessonBoundaryCalculator.hasLessonEndedBetween(allLessons, prevNow, now)) {
+                triggerLessonEndSyncAndWidgetUpdate()
+            }
+            scheduleNextBoundaryUpdate(_uiState.value.weekSchedule)
+        }
+    }
+
     private var observeProfileJob: Job? = null
     private var observeBranchesJob: Job? = null
     private var observeTasksJob: Job? = null
@@ -111,6 +147,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var syncTasksJob: Job? = null
     private var syncDayAttendanceJob: Job? = null
     private var openLessonDetailsJob: Job? = null
+    private var boundaryUpdateJob: Job? = null
+    private var boundarySyncJob: Job? = null
 
     private fun observeData() {
         observeProfileJob?.cancel()
@@ -141,6 +179,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.getWeekSchedule(weekOffset).collectLatest { week ->
                 if (_uiState.value.selectedWeekOffset == weekOffset) {
                     _uiState.update { it.copy(weekSchedule = week) }
+                    if (weekOffset == 0) {
+                        scheduleNextBoundaryUpdate(week)
+                    } else {
+                        boundaryUpdateJob?.cancel()
+            boundarySyncJob?.cancel()
+                    }
                 }
             }
         }
@@ -499,12 +543,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             syncTasksJob?.cancel()
             syncDayAttendanceJob?.cancel()
             openLessonDetailsJob?.cancel()
+            boundaryUpdateJob?.cancel()
+            boundarySyncJob?.cancel()
             _uiState.update {
                 MainUiState(
                     isLoggedIn = false,
                     isDarkTheme = _uiState.value.isDarkTheme,
                     availableUpdate = _uiState.value.availableUpdate,
-                    reviewReminderEnabled = _uiState.value.reviewReminderEnabled
+                    reviewReminderEnabled = _uiState.value.reviewReminderEnabled,
+                    lessonReminderEnabled = _uiState.value.lessonReminderEnabled
                 )
             }
         }
@@ -533,6 +580,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         syncTasksJob?.cancel()
         syncTasksJob = viewModelScope.launch {
             repository.syncTasks()
+        }
+    }
+
+    private fun scheduleNextBoundaryUpdate(week: WeekSchedule) {
+        boundaryUpdateJob?.cancel()
+        if (week.weekOffset != 0 || !repository.isLoggedIn()) return
+
+        val allLessons = week.days.flatMap { it.lessons }
+        if (allLessons.isEmpty()) return
+
+        boundaryUpdateJob = viewModelScope.launch {
+            while (isActive) {
+                val now = Instant.now()
+                val nextBoundary = LessonBoundaryCalculator.nextTransitionInstant(allLessons, now) ?: break
+                val delayMs = Duration.between(now, nextBoundary).toMillis().coerceAtLeast(100L)
+                delay(delayMs)
+
+                val after = Instant.now()
+                _uiState.update { it.copy(nowMillis = after.toEpochMilli()) }
+
+                val lessonEnded = LessonBoundaryCalculator.hasLessonEndedBetween(allLessons, now, after)
+                if (lessonEnded) {
+                    triggerLessonEndSyncAndWidgetUpdate()
+                }
+            }
+        }
+    }
+
+    private fun triggerLessonEndSyncAndWidgetUpdate() {
+        boundarySyncJob?.cancel()
+        boundarySyncJob = viewModelScope.launch {
+            try {
+                repository.syncAttendanceForToday()
+            } catch (_: Exception) {}
+            repository.updateWidgets()
         }
     }
 }

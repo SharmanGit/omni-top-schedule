@@ -268,6 +268,86 @@ object OmniScheduleParser {
         return parseAttendanceStatus(rawJsonStr) ?: false
     }
 
+    /**
+     * Best-effort extraction of whether homework was issued for the lesson from `/presents/get-presents`.
+     * Returns `true` if explicitly issued, `false` if explicitly not issued, or `null` if the
+     * payload does not expose a homework status field (to avoid false-positive reminders).
+     */
+    fun parseHomeworkIssuedStatus(rawJsonStr: String): Boolean? {
+        return try {
+            val root = JSONObject(rawJsonStr)
+            val studentsArr = root.optJSONArray("students")
+            var lastVizitStudent: JSONObject? = null
+            if (studentsArr != null) {
+                for (i in 0 until studentsArr.length()) {
+                    val s = studentsArr.optJSONObject(i) ?: continue
+                    if (s.optLong("id_vizit", 0L) > 0L) {
+                        lastVizitStudent = s
+                    }
+                }
+            }
+            val vizitInfo = root.optJSONObject("vizit_info")
+                ?: root.optJSONObject("data")?.optJSONObject("vizit_info")
+                ?: lastVizitStudent
+                ?: studentsArr?.optJSONObject(0)
+            val recoverable = root.optJSONObject("recoverable_theme")
+            val curSpec = root.optJSONObject("cur_spec")
+
+            val containers = listOfNotNull(vizitInfo, lastVizitStudent, studentsArr?.optJSONObject(0), recoverable, curSpec, root).distinct()
+            val booleanKeys = listOf(
+                "issue_homework",
+                "homework_issued",
+                "has_homework",
+                "is_homework",
+                "dz_issued",
+                "has_dz"
+            )
+            val idOrObjectKeys = listOf(
+                "id_homework",
+                "homework_id",
+                "id_dz",
+                "homework"
+            )
+
+            for (obj in containers) {
+                for (key in booleanKeys) {
+                    if (obj.has(key) && !obj.isNull(key)) {
+                        when (val v = obj.opt(key)) {
+                            is Boolean -> return v
+                            is Number -> return v.toInt() != 0
+                            is String -> when (v.trim().lowercase()) {
+                                "true", "1" -> return true
+                                "false", "0" -> return false
+                            }
+                        }
+                    }
+                }
+                for (key in idOrObjectKeys) {
+                    if (obj.has(key) && !obj.isNull(key)) {
+                        when (val v = obj.opt(key)) {
+                            is org.json.JSONObject -> return v.length() > 0
+                            is org.json.JSONArray -> return v.length() > 0
+                            is Boolean -> return v
+                            is Number -> return v.toLong() > 0L
+                            is String -> {
+                                val s = v.trim().lowercase()
+                                if (s.isNotEmpty() && s != "null" && s != "0" && s != "false") {
+                                    return true
+                                }
+                                if (s == "0" || s == "false") {
+                                    return false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun parseLessonJournal(rawJsonStr: String): LessonJournal? {
         return try {
             val root = JSONObject(rawJsonStr)

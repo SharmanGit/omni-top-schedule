@@ -89,6 +89,8 @@ fun ProfileBottomSheet(
     onSyncCalendarNow: () -> Unit = {},
     reviewReminderEnabled: Boolean = true,
     onToggleReviewReminder: (Boolean) -> Unit = {},
+    lessonReminderEnabled: Boolean = true,
+    onToggleLessonReminder: (Boolean) -> Unit = {},
     onThemeChange: (Boolean) -> Unit,
     onLogout: () -> Unit,
     onDismiss: () -> Unit
@@ -443,10 +445,12 @@ fun ProfileBottomSheet(
             Spacer(modifier = Modifier.height(12.dp))
 
             // Review Reminder Toggle Section
+            var pendingNotifAction by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
             val notifLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission()
             ) { granted ->
-                onToggleReviewReminder(granted)
+                pendingNotifAction?.invoke(granted)
+                pendingNotifAction = null
             }
 
             Row(
@@ -496,10 +500,75 @@ fun ProfileBottomSheet(
                             if (granted) {
                                 onToggleReviewReminder(true)
                             } else {
+                                pendingNotifAction = onToggleReviewReminder
                                 notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
                         } else {
                             onToggleReviewReminder(wantEnabled)
+                        }
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = if (isDarkTheme) AmberPrimary else BlueAccent
+                    )
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Post-lesson Reminder Toggle Section
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Notifications,
+                        contentDescription = null,
+                        tint = if (isDarkTheme) AmberPrimary else BlueAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Напоминания о парах и ДЗ",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Через 30 мин, если не отмечена пара или ДЗ",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                Switch(
+                    checked = lessonReminderEnabled,
+                    onCheckedChange = { wantEnabled ->
+                        if (wantEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                calContext,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                onToggleLessonReminder(true)
+                            } else {
+                                pendingNotifAction = onToggleLessonReminder
+                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        } else {
+                            onToggleLessonReminder(wantEnabled)
                         }
                     },
                     colors = SwitchDefaults.colors(
