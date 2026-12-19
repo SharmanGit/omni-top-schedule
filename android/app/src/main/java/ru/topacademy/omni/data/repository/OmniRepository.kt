@@ -781,29 +781,43 @@ class OmniRepository(private val context: Context) {
             return Result.failure(Exception("Сначала сохраните тему или отметьте посещаемость"))
         }
 
-        val res = withCitySessionRetry(lesson.branchId) { session ->
-            apiClient.setAllStudentsMark(
-                cookieStr = session.cookieStr,
-                idLocalHash = session.idLocalHash,
-                type = type,
-                mark = maxMark,
-                visitIds = eligible.map { it.idVizit }
+        val succeededIds = mutableSetOf<String>()
+        var lastError: String? = null
+
+        // Send single-student /presents/set-mark requests because Omni TOP backend
+        // may only apply one entry per request.
+        for (student in eligible) {
+            val res = withCitySessionRetry(lesson.branchId) { session ->
+                apiClient.setStudentMark(
+                    cookieStr = session.cookieStr,
+                    idLocalHash = session.idLocalHash,
+                    type = type,
+                    mark = maxMark,
+                    idVizit = student.idVizit
+                )
+            }
+            if (res.isFailure) {
+                lastError = res.exceptionOrNull()?.localizedMessage
+                continue
+            }
+            val parsed = MutationResponseParser.parse(
+                rawResponse = res.getOrThrow(),
+                requireExplicitSuccess = false,
+                defaultErrorMessage = "Не удалось сохранить оценку"
             )
-        }
-        if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Ошибка выставления оценок"))
-
-        val parsed = MutationResponseParser.parse(
-            rawResponse = res.getOrThrow(),
-            requireExplicitSuccess = false,
-            defaultErrorMessage = "Не удалось сохранить оценки"
-        )
-        if (!parsed.isSuccess) {
-            return Result.failure(Exception(parsed.errorMessage ?: "Не удалось сохранить оценки"))
+            if (parsed.isSuccess) {
+                succeededIds.add(student.idStud)
+            } else {
+                lastError = parsed.errorMessage
+            }
         }
 
-        val eligibleIds = eligible.map { it.idStud }.toSet()
+        if (succeededIds.isEmpty()) {
+            return Result.failure(Exception(lastError ?: "Не удалось сохранить оценки"))
+        }
+
         val updatedStudents = journal.students.map { s ->
-            if (eligibleIds.contains(s.idStud)) {
+            if (succeededIds.contains(s.idStud)) {
                 if (type == 2) s.copy(mark2 = maxMark) else s.copy(mark4 = maxMark)
             } else s
         }

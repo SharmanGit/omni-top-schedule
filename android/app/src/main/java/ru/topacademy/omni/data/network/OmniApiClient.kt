@@ -505,7 +505,7 @@ class OmniApiClient {
         val baseTs = System.currentTimeMillis()
         val marksMap = JSONObject()
         visitIds.forEachIndexed { idx, idVizit ->
-            val uniqueKey = "${baseTs}_$idx"
+            val uniqueKey = (baseTs + idx).toString()
             val markObj = JSONObject().apply {
                 put("type", type)
                 put("mark", mark)
