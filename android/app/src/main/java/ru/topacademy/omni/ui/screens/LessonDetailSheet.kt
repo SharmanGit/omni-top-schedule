@@ -62,11 +62,14 @@ fun LessonDetailSheet(
     isJournalLoading: Boolean = false,
     isJournalSaving: Boolean = false,
     journalError: String? = null,
+    canCopyFromPrev: Boolean = false,
     onSaveTheme: (String) -> Unit = {},
     onSelectGroup: (String) -> Unit = {},
     onSetAttendance: (String, Int) -> Unit = { _, _ -> },
     onMarkAllPresent: () -> Unit = {},
+    onCopyFromPrev: () -> Unit = {},
     onSetMark: (String, Int, String) -> Unit = { _, _, _ -> },
+    onSetAllMaxMark: (Int, String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -283,35 +286,22 @@ fun LessonDetailSheet(
                             }
                         }
                     }
+
+                    if (canCopyFromPrev) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onCopyFromPrev,
+                            enabled = !isJournalSaving,
+                            modifier = Modifier.fillMaxWidth().height(38.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Скопировать с прошлой пары", fontSize = 12.sp)
+                        }
+                    }
                 }
 
                 if (journal.students.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(14.dp))
-
-                    // Grade type selector: 4 (Работа на паре) / 2 (Контрольная)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Оценка:",
-                            fontSize = 12.sp,
-                            color = colorScheme.onSurfaceVariant
-                        )
-                        FilterChipButton(
-                            text = "На паре",
-                            selected = selectedMarkType == 4,
-                            onClick = { selectedMarkType = 4 }
-                        )
-                        FilterChipButton(
-                            text = "Контрольная",
-                            selected = selectedMarkType == 2,
-                            onClick = { selectedMarkType = 2 }
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
 
                     val gradeOptions = if (journal.allowedMarks.isNotEmpty()) {
                         journal.allowedMarks.filter { it != "-" } + "-"
@@ -320,6 +310,49 @@ fun LessonDetailSheet(
                     } else {
                         listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "-")
                     }
+                    val maxMark = gradeOptions.filter { it != "-" }.maxByOrNull { it.toIntOrNull() ?: 0 }
+
+                    // Grade type selector: 4 (Работа на паре) / 2 (Контрольная) + max mark all button
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Оценка:",
+                                fontSize = 12.sp,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                            FilterChipButton(
+                                text = "На паре",
+                                selected = selectedMarkType == 4,
+                                onClick = { selectedMarkType = 4 }
+                            )
+                            FilterChipButton(
+                                text = "Контрольная",
+                                selected = selectedMarkType == 2,
+                                onClick = { selectedMarkType = 2 }
+                            )
+                        }
+
+                        if (isEditableToday && maxMark != null) {
+                            FilterChipButton(
+                                text = "Всем $maxMark",
+                                selected = false,
+                                onClick = {
+                                    if (!isJournalSaving) {
+                                        onSetAllMaxMark(selectedMarkType, maxMark)
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         journal.students.forEach { student ->

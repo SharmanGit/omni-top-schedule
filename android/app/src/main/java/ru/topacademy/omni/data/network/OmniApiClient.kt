@@ -487,20 +487,61 @@ class OmniApiClient {
         type: Int,
         mark: String,
         idVizit: Long
+    ): Result<String> = setAllStudentsMark(
+        cookieStr = cookieStr,
+        idLocalHash = idLocalHash,
+        type = type,
+        mark = mark,
+        visitIds = listOf(idVizit)
+    )
+
+    suspend fun setAllStudentsMark(
+        cookieStr: String,
+        idLocalHash: String,
+        type: Int,
+        mark: String,
+        visitIds: List<Long>
     ): Result<String> = withContext(Dispatchers.IO) {
-        val uniqueKey = System.currentTimeMillis().toString()
-        val markObj = JSONObject().apply {
-            put("type", type)
-            put("mark", mark)
-            put("vizit", idVizit)
-        }
-        val marksMap = JSONObject().apply {
-            put(uniqueKey, markObj)
+        val baseTs = System.currentTimeMillis()
+        val marksMap = JSONObject()
+        visitIds.forEachIndexed { idx, idVizit ->
+            val uniqueKey = "${baseTs}_$idx"
+            val markObj = JSONObject().apply {
+                put("type", type)
+                put("mark", mark)
+                put("vizit", idVizit)
+            }
+            marksMap.put(uniqueKey, markObj)
         }
         val payload = JSONObject().apply {
             put("marks", marksMap)
         }.toString()
         postAuthenticatedJson("/presents/set-mark", payload, cookieStr, idLocalHash)
+    }
+
+    suspend fun copyFromPreviousLesson(
+        cookieStr: String,
+        idLocalHash: String,
+        lenta: String,
+        group: String,
+        spec: String,
+        source: String,
+        idBaseSpec: String,
+        date: String,
+        schedule: String,
+        onlyAttendance: Boolean = false
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("lenta", lenta)
+            put("group", group)
+            put("spec", spec.ifEmpty { JSONObject.NULL })
+            put("source", source.ifEmpty { JSONObject.NULL })
+            put("id_base_spec", idBaseSpec.ifEmpty { JSONObject.NULL })
+            put("date", date)
+            put("schedule", schedule)
+            put("only_attendance", onlyAttendance)
+        }.toString()
+        postAuthenticatedJson("/presents/copy-from-prev", payload, cookieStr, idLocalHash)
     }
 
     suspend fun fetchMarksSelects(cookieStr: String, idLocalHash: String): Result<List<String>> = withContext(Dispatchers.IO) {

@@ -422,6 +422,7 @@ object OmniScheduleParser {
                 primaryTeach = primaryTeach,
                 theme = theme,
                 canSetTheme = root.optBoolean("can_set_theme", true),
+                hasPrevLesson = root.optInt("prev_lenta", 0) == 1 || root.optBoolean("prev_lenta", false),
                 groups = groupsList,
                 students = students
             )

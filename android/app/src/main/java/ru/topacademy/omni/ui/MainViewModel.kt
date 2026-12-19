@@ -476,6 +476,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setAllStudentsMaxMark(type: Int, maxMark: String) {
+        val lesson = _uiState.value.selectedLessonDetails ?: return
+        val journal = _uiState.value.lessonJournal ?: return
+        if (!isLessonEditableToday(lesson)) {
+            _uiState.update { it.copy(journalError = "Редактирование доступно только за текущий день") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isJournalSaving = true, journalError = null) }
+            val res = repository.setAllStudentsMaxMark(lesson, journal, type, maxMark)
+            _uiState.update {
+                it.copy(
+                    isJournalSaving = false,
+                    lessonJournal = res.getOrNull() ?: it.lessonJournal,
+                    journalError = res.exceptionOrNull()?.localizedMessage
+                )
+            }
+        }
+    }
+
+    fun copyFromPreviousLesson() {
+        val lesson = _uiState.value.selectedLessonDetails ?: return
+        val journal = _uiState.value.lessonJournal ?: return
+        if (!isLessonEditableToday(lesson)) {
+            _uiState.update { it.copy(journalError = "Редактирование доступно только за текущий день") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isJournalSaving = true, journalError = null) }
+            val res = repository.copyFromPreviousLesson(lesson, journal)
+            if (res.isSuccess) {
+                val updated = res.getOrThrow()
+                _uiState.update {
+                    it.copy(
+                        isJournalSaving = false,
+                        lessonJournal = updated,
+                        selectedLessonDetails = it.selectedLessonDetails?.copy(
+                            isAttendanceMarked = updated.theme.isNotBlank() || it.selectedLessonDetails?.isAttendanceMarked == true
+                        )
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isJournalSaving = false,
+                        journalError = res.exceptionOrNull()?.localizedMessage ?: "Не удалось скопировать с прошлой пары"
+                    )
+                }
+            }
+        }
+    }
+
     fun toggleLessonAttendance(lessonId: String, isMarked: Boolean) {
         viewModelScope.launch {
             repository.toggleAttendance(lessonId, isMarked)

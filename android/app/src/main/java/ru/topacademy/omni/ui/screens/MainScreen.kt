@@ -257,6 +257,13 @@ fun MainScreen(
     // Lesson Details Sheet
     uiState.selectedLessonDetails?.let { lesson ->
         val status = LessonStateCalculator.determineStatus(lesson, filteredLessons, nowInstant)
+        val hasSamePrevInSchedule = filteredLessons.any {
+            it.date == lesson.date &&
+                it.lentaNum < lesson.lentaNum &&
+                lesson.group.isNotBlank() &&
+                it.group == lesson.group &&
+                it.subject == lesson.subject
+        }
         LessonDetailSheet(
             lesson = lesson,
             status = status,
@@ -264,11 +271,14 @@ fun MainScreen(
             isJournalLoading = uiState.isJournalLoading,
             isJournalSaving = uiState.isJournalSaving,
             journalError = uiState.journalError,
+            canCopyFromPrev = (uiState.lessonJournal?.hasPrevLesson == true) || hasSamePrevInSchedule,
             onSaveTheme = { theme -> viewModel.saveLessonTheme(theme) },
             onSelectGroup = { groupId -> viewModel.selectJournalGroup(groupId) },
             onSetAttendance = { idStud, was -> viewModel.setStudentAttendance(idStud, was) },
             onMarkAllPresent = { viewModel.setAllStudentsPresent() },
+            onCopyFromPrev = { viewModel.copyFromPreviousLesson() },
             onSetMark = { idStud, type, mark -> viewModel.setStudentMark(idStud, type, mark) },
+            onSetAllMaxMark = { type, maxMark -> viewModel.setAllStudentsMaxMark(type, maxMark) },
             onDismiss = { viewModel.closeLessonDetails() }
         )
     }

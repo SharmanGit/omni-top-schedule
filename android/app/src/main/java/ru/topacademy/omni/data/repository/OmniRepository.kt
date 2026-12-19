@@ -769,6 +769,85 @@ class OmniRepository(private val context: Context) {
         }
         return Result.success(journal.copy(students = updatedStudents))
     }
+
+    suspend fun setAllStudentsMaxMark(
+        lesson: Lesson,
+        journal: LessonJournal,
+        type: Int,
+        maxMark: String
+    ): Result<LessonJournal> {
+        val eligible = journal.students.filter { it.idVizit > 0L && it.was != 0 }
+        if (eligible.isEmpty()) {
+            return Result.failure(Exception("Сначала сохраните тему или отметьте посещаемость"))
+        }
+
+        val res = withCitySessionRetry(lesson.branchId) { session ->
+            apiClient.setAllStudentsMark(
+                cookieStr = session.cookieStr,
+                idLocalHash = session.idLocalHash,
+                type = type,
+                mark = maxMark,
+                visitIds = eligible.map { it.idVizit }
+            )
+        }
+        if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Ошибка выставления оценок"))
+
+        val parsed = MutationResponseParser.parse(
+            rawResponse = res.getOrThrow(),
+            requireExplicitSuccess = false,
+            defaultErrorMessage = "Не удалось сохранить оценки"
+        )
+        if (!parsed.isSuccess) {
+            return Result.failure(Exception(parsed.errorMessage ?: "Не удалось сохранить оценки"))
+        }
+
+        val eligibleIds = eligible.map { it.idStud }.toSet()
+        val updatedStudents = journal.students.map { s ->
+            if (eligibleIds.contains(s.idStud)) {
+                if (type == 2) s.copy(mark2 = maxMark) else s.copy(mark4 = maxMark)
+            } else s
+        }
+        return Result.success(journal.copy(students = updatedStudents))
+    }
+
+    suspend fun copyFromPreviousLesson(
+        lesson: Lesson,
+        journal: LessonJournal
+    ): Result<LessonJournal> {
+        val res = withCitySessionRetry(lesson.branchId) { session ->
+            apiClient.copyFromPreviousLesson(
+                cookieStr = session.cookieStr,
+                idLocalHash = session.idLocalHash,
+                lenta = journal.curLenta.ifEmpty { lesson.lentaNum.toString() },
+                group = journal.curGroup,
+                spec = journal.specId,
+                source = journal.specSource,
+                idBaseSpec = journal.idBaseSpec,
+                date = journal.curDate.ifEmpty { lesson.date },
+                schedule = journal.curSchedule,
+                onlyAttendance = false
+            )
+        }
+        if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: Exception("Не удалось скопировать с прошлой пары"))
+
+        val parsed = MutationResponseParser.parse(
+            rawResponse = res.getOrThrow(),
+            requireExplicitSuccess = false,
+            defaultErrorMessage = "Не удалось скопировать с прошлой пары"
+        )
+        if (!parsed.isSuccess) {
+            return Result.failure(Exception(parsed.errorMessage ?: "Не удалось скопировать с прошлой пары"))
+        }
+
+        val reloaded = loadLessonJournal(lesson, groupId = journal.curGroup)
+        if (reloaded.isSuccess) {
+            val loaded = reloaded.getOrThrow()
+            if (loaded.theme.isNotBlank()) {
+                db.lessonDao().updateAttendanceStatus(lesson.id, true)
+            }
+        }
+        return reloaded
+    }
 }
 
 internal data class MutationResponse(

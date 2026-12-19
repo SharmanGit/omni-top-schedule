@@ -98,6 +98,7 @@ data class LessonJournal(
     val primaryTeach: String,
     val theme: String,
     val canSetTheme: Boolean,
+    val hasPrevLesson: Boolean = false,
     val groups: List<JournalGroup> = emptyList(),
     val allowedMarks: List<String> = emptyList(),
     val students: List<StudentJournalEntry>
